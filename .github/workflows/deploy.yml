@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -71,6 +71,16 @@ jobs:
         with:
           path: "./dist"
 
+  # A job of its own: run right after the upload in the same job, deploy-pages
+  # finds no artifact now and then, and such a run cannot be repeated
+  # (actions/deploy-pages#451, #338). "Re-run failed jobs" repeats only this.
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
