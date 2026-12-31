@@ -14,7 +14,7 @@
 //! - `--descriptor gait|body|body-gait` the traits the quality-diversity
 //!   algorithms spread robots over [gait]
 //! - `--brain direct|hyperneat|supg` [hyperneat]
-//! - `--terrain flat|rough|hilly` new ground each generation unless flat
+//! - `--terrain flat|rough|hilly|steps` new ground each generation unless flat
 //!   [flat]
 //! - `--task forward|target` walk forward, or to a target whose bearing the
 //!   brain reads [forward]
@@ -27,6 +27,8 @@
 //!   NSGA-II only [off]
 //! - `--leg-damage on|off` every robot walks with one leg broken [off]
 //! - `--tilt on|off` brains also sense the body's tilt [off]
+//! - `--plan NAME` draw fresh robots from one of the lab's body plans alone:
+//!   skink, scout, eel or insect [all of them]
 //! - `--plans DIR` breed from the `.lsys` body plans of a folder in place
 //!   of the lab's own: how a plan, or a mix of plans, is judged before it
 //!   joins them
@@ -58,6 +60,7 @@ use std::time::Instant;
 use symbios_robot_lab::core::config::{BrainEncoding, GeneticAlgorithm, LabConfig, Task, Terrain};
 use symbios_robot_lab::core::descriptor::QdDescriptor;
 use symbios_robot_lab::core::genome::INITIAL_LSYSTEM_ITERATIONS;
+use symbios_robot_lab::core::presets::plan_named;
 use symbios_robot_lab::headless::{
     FreshSpots, FreshWalk, HeadlessLab, condition_means, fresh_walks_from,
 };
@@ -206,6 +209,11 @@ fn parse_options(args: impl Iterator<Item = String>) -> Result<Options, String> 
                 options.config.leg_damage = switch(&flag, &value()?)?;
             }
             "--import" => options.imports.push(value()?),
+            "--plan" => {
+                let name = value()?;
+                let plan = plan_named(&name).ok_or(format!("unknown body plan {name}"))?;
+                options.config.plan = Some(plan);
+            }
             "--plans" => options.plans = Some(value()?),
             "--save-hall" => options.save_hall = Some(value()?),
             "--score" => options.score.push(value()?),
@@ -220,6 +228,9 @@ fn parse_options(args: impl Iterator<Item = String>) -> Result<Options, String> 
     }
     if options.plans.is_some() && !options.score.is_empty() {
         return Err("--plans breeds a run: it has no meaning with --score".into());
+    }
+    if options.plans.is_some() && options.config.plan.is_some() {
+        return Err("--plan and --plans both say what to breed from: give one".into());
     }
     if options.walks.is_some() && options.fresh == 0 && options.score.is_empty() {
         return Err("--walks writes fresh walks: give --fresh N or --score PATH with it".into());

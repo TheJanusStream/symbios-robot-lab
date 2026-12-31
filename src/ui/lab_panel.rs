@@ -4,6 +4,7 @@ use bevy_egui::{EguiContexts, egui};
 use symbios_robot_lab::core::config::{BrainEncoding, GeneticAlgorithm, LabConfig, Task, Terrain};
 use symbios_robot_lab::core::descriptor::QdDescriptor;
 use symbios_robot_lab::core::population::Population;
+use symbios_robot_lab::core::presets::PLAN_NAMES;
 use symbios_robot_lab::simulation::clock::GenerationClock;
 use symbios_robot_lab::simulation::lifecycle::SpawnRequest;
 use symbios_robot_lab::simulation::parent_pool::ParentPool;
@@ -97,6 +98,22 @@ pub fn render_ui(
                  depends on where its two neurons sit, so one genome fits any body. New \
                  robots get the chosen brain; restart evolution to switch them all.",
             );
+        let plan_name = |plan: Option<usize>| plan.map_or("All plans", |plan| PLAN_NAMES[plan]);
+        egui::ComboBox::from_label("Starting bodies")
+            .selected_text(plan_name(config.plan))
+            .show_ui(ui, |ui| {
+                for plan in std::iter::once(None).chain((0..PLAN_NAMES.len()).map(Some)) {
+                    ui.selectable_value(&mut config.plan, plan, plan_name(plan));
+                }
+            })
+            .response
+            .on_hover_text(
+                "The body plans fresh robots are drawn from. Evolution improves the body it \
+                 starts with and seldom finds a quite different one, and of several plans the \
+                 one that learns to walk first takes over. The insect (six legs with knees) \
+                 begins slowly but goes three times as far on steps: choose it alone and \
+                 restart evolution.",
+            );
         egui::ComboBox::from_label("Terrain")
             .selected_text(config.terrain.label())
             .show_ui(ui, |ui| {
@@ -106,9 +123,10 @@ pub fn render_ui(
             })
             .response
             .on_hover_text(
-                "Flat floor, or rough (bumps up to 20 cm) or hilly (hills up to 3 m) ground, \
-                 new each generation so no gait wins by fitting one patch. Takes effect from \
-                 the next generation.",
+                "Flat floor, or rough (bumps up to 20 cm), hilly (hills up to 3 m) or stepped \
+                 (tiles 1.5 m across, up to 20 cm high) ground, new each generation so no gait \
+                 wins by fitting one patch. On steps robots with knees and more legs do better; \
+                 on the flat floor simple bodies do. Takes effect from the next generation.",
             );
         egui::ComboBox::from_label("Task")
             .selected_text(config.task.label())

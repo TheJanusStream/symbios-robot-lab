@@ -4,6 +4,7 @@ use bevy::{post_process::bloom::Bloom, prelude::*, render::view::Tonemapping};
 use bevy_panorbit_camera::PanOrbitCamera;
 use bevy_symbios_ground::HeightMapMeshBuilder;
 use std::f32::consts::TAU;
+use symbios_robot_lab::core::config::Terrain;
 use symbios_robot_lab::simulation::arena::{ArenaFloor, FLOOR_SIZE};
 use symbios_robot_lab::simulation::terrain::Ground;
 
@@ -38,6 +39,36 @@ pub fn setup_scene(mut commands: Commands) {
     ));
 }
 
+/// How much lighter than the ground's own colour the lowest and the highest
+/// step are drawn: level tiles catch the light alike, so in one colour their
+/// edges would hardly show.
+const STEP_SHADES: [f32; 2] = [0.5, 2.6];
+
+/// Shades a patch's vertices by their height, from [`STEP_SHADES`]' first at
+/// the patch's lowest to its second at the highest.
+fn shade_by_height(mesh: &mut Mesh) {
+    let Some(positions) = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|positions| positions.as_float3())
+    else {
+        return;
+    };
+    let heights = positions.iter().map(|position| position[1]);
+    let (low, high) = heights
+        .clone()
+        .fold((f32::MAX, f32::MIN), |(low, high), y| {
+            (low.min(y), high.max(y))
+        });
+    let [dark, light] = STEP_SHADES;
+    let shades: Vec<[f32; 4]> = heights
+        .map(|y| {
+            let shade = dark + (light - dark) * (y - low) / (high - low).max(1e-3);
+            [shade, shade, shade, 1.0]
+        })
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, shades);
+}
+
 /// Redraws the patch of terrain whenever the simulation lays new ground, from
 /// the same height map as its collider; flat ground draws none.
 pub fn draw_ground(
@@ -56,9 +87,13 @@ pub fn draw_ground(
     let Some((map, origin)) = ground.patch() else {
         return;
     };
+    let mut mesh = HeightMapMeshBuilder::new().build(map);
+    if matches!(ground.built(), Some((Terrain::Steps, _))) {
+        shade_by_height(&mut mesh);
+    }
     commands.spawn((
         GroundMesh,
-        Mesh3d(meshes.add(HeightMapMeshBuilder::new().build(map))),
+        Mesh3d(meshes.add(mesh)),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.16, 0.17, 0.2),
             perceptual_roughness: 0.9,

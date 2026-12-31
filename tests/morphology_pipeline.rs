@@ -245,9 +245,27 @@ fn plans() -> impl Iterator<Item = (&'static str, &'static str)> {
         .zip(MORPHOLOGY_POOL.iter().copied())
 }
 
+/// The plans with four stiff legs that hang straight down: all but the
+/// insect.
+fn stiff_plans() -> impl Iterator<Item = (&'static str, &'static str)> {
+    plans().filter(|(name, _)| *name != "Insect")
+}
+
+/// How many legs a plan has, and how many of them have knees.
+fn legs_and_knees(name: &str) -> (usize, usize) {
+    if name == "Insect" { (6, 6) } else { (4, 0) }
+}
+
 /// A plan's body after `steps` derivation steps.
 fn body(source: &str, steps: usize) -> DerivedBody {
     derive_blueprint(source, 1, steps).expect("the plan derives")
+}
+
+/// `source` with constant `name` of both sets of legs, the first pair's and
+/// the later ones', multiplied by `factor`.
+fn with_both(source: &str, name: &str, factor: f64) -> String {
+    let first = with_constant(source, name, factor);
+    with_constant(&first, &format!("{name}2"), factor)
 }
 
 /// `source` with constant `name` multiplied by `factor`, as a constant
@@ -310,8 +328,9 @@ fn every_plan_has_a_name() {
 
 /// In the steps a fresh body gets, every plan grows a body with motors
 /// enough to be scored, an IMU on its first part (the one that carries the
-/// brain) and four feet, each a stiff leg with a touch sensor: the foot
-/// terms of the fitness score steps only where there are touch sensors.
+/// brain) and a touch sensor on every leg, four stiff ones or the insect's
+/// six with knees: the foot terms of the fitness score steps only where there
+/// are touch sensors.
 #[test]
 fn every_plan_grows_a_body_the_lab_scores() {
     for (name, source) in plans() {
@@ -332,8 +351,9 @@ fn every_plan_grows_a_body_the_lab_scores() {
                 .any(|s| s.sensor_type == SensorType::IMU),
             "{name}: no IMU on its first part"
         );
-        assert_eq!(feet(&derived), 4, "{name}");
-        assert_eq!(kneed_legs(bp), 0, "{name}: a leg has a knee");
+        let (legs, knees) = legs_and_knees(name);
+        assert_eq!(feet(&derived), legs, "{name}");
+        assert_eq!(kneed_legs(bp), knees, "{name}");
     }
 }
 
@@ -345,9 +365,9 @@ fn every_plan_grows_a_body_the_lab_scores() {
 fn every_plan_has_a_length_on_the_scale() {
     for (name, source) in plans() {
         let traits = BodyTraits::of(&body(source, INITIAL_LSYSTEM_ITERATIONS).blueprint);
-        assert_eq!(traits.feet, 4, "{name}: {traits:?}");
+        assert_eq!(traits.feet, legs_and_knees(name).0, "{name}: {traits:?}");
         assert!((1.5..6.0).contains(&traits.length), "{name}: {traits:?}");
-        assert!((1.5..2.5).contains(&traits.size), "{name}: {traits:?}");
+        assert!((1.5..2.6).contains(&traits.size), "{name}: {traits:?}");
         assert!(traits.size < traits.length, "{name}: {traits:?}");
     }
 }
@@ -543,23 +563,35 @@ fn trunk_hinge_ranges(derived: &DerivedBody) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// One mutated constant splits every leg: a tenth and a half more `segs`
-/// (within one constant mutation's reach) and each of the skink's four legs
-/// is two halves of its old length with a hinge between them, turning by
-/// `bend` either way. The leg is as long as it was, so the body stands as
-/// high. Nothing else changes, and the body is whole at once.
+/// One mutated constant splits a pair of legs: a tenth and a half more
+/// `segs` (within one constant mutation's reach) and both of the skink's
+/// front legs are two halves of their old length with a hinge between them,
+/// turning by `bend` either way; `segs2` does it to the pairs behind. A leg is
+/// as long as it was, so the body stands as high. Nothing else changes, and
+/// the body is whole at once.
 #[test]
-fn one_constant_splits_every_leg_in_two() {
+fn one_constant_splits_a_pair_of_legs_in_two() {
     let skink = MORPHOLOGY_POOL[0];
     let before = body(skink, INITIAL_LSYSTEM_ITERATIONS);
     let stiff = leg_lengths(&before);
     assert_eq!(stiff.len(), 4);
     assert!(stiff.iter().all(|leg| close(leg, &[0.8])), "{stiff:?}");
 
-    let split = body(
-        &with_constant(skink, "segs", 1.15),
-        INITIAL_LSYSTEM_ITERATIONS,
-    );
+    for set in ["segs", "segs2"] {
+        let pair = body(&with_constant(skink, set, 1.15), INITIAL_LSYSTEM_ITERATIONS);
+        let mut lengths = leg_lengths(&pair);
+        lengths.sort_by_key(Vec::len);
+        assert!(
+            lengths.len() == 4
+                && lengths[..2].iter().all(|leg| close(leg, &[0.8]))
+                && lengths[2..].iter().all(|leg| close(leg, &[0.4, 0.4])),
+            "{set}: {lengths:?}"
+        );
+        assert_eq!(pair.num_outputs, before.num_outputs + 2, "{set}");
+        assert_eq!(feet(&pair), feet(&before), "{set}");
+    }
+
+    let split = body(&with_both(skink, "segs", 1.15), INITIAL_LSYSTEM_ITERATIONS);
     let halves = leg_lengths(&split);
     assert_eq!(halves.len(), 4);
     assert!(
@@ -592,22 +624,15 @@ fn one_constant_splits_every_leg_in_two() {
         );
     }
     // The knee's range is a constant of its own.
-    let wider = with_constant(&with_constant(skink, "segs", 1.15), "bend", 4.0);
+    let wider = with_constant(&with_both(skink, "segs", 1.15), "bend", 4.0);
     for ranges in leg_hinge_ranges(&body(&wider, INITIAL_LSYSTEM_ITERATIONS)) {
         assert!((ranges[1].1 - 0.4).abs() < 1e-5, "{ranges:?}");
     }
 
-    // A tenth less changes nothing; twice as much splits each leg in three,
-    // which takes the body one step more to finish.
-    let fewer = body(
-        &with_constant(skink, "segs", 0.9),
-        INITIAL_LSYSTEM_ITERATIONS,
-    );
+    // A tenth less changes nothing; twice as much splits each leg in three.
+    let fewer = body(&with_both(skink, "segs", 0.9), INITIAL_LSYSTEM_ITERATIONS);
     assert_eq!(build_of(&fewer), build_of(&before));
-    let thrice = body(
-        &with_constant(skink, "segs", 2.0),
-        INITIAL_LSYSTEM_ITERATIONS + 1,
-    );
+    let thrice = body(&with_both(skink, "segs", 2.0), INITIAL_LSYSTEM_ITERATIONS);
     for lengths in leg_lengths(&thrice) {
         assert_eq!(lengths.len(), 3);
         assert!(
@@ -643,7 +668,7 @@ fn the_axiom_bounds_what_a_constant_may_do() {
     let thin = with_constant(skink, "girth", 0.5);
     assert!(trunk_radii(&thin).iter().all(|r| (r - 0.3).abs() < 1e-5));
 
-    let wide = with_constant(&with_constant(skink, "fore", 3.0), "aft", 3.0);
+    let wide = with_both(&with_both(skink, "fore", 3.0), "aft", 3.0);
     for ranges in leg_hinge_ranges(&body(&wide, INITIAL_LSYSTEM_ITERATIONS)) {
         assert_eq!(ranges.len(), 1);
         assert!(
@@ -651,7 +676,7 @@ fn the_axiom_bounds_what_a_constant_may_do() {
             "{ranges:?}"
         );
     }
-    let loose = with_constant(&with_constant(skink, "segs", 1.15), "bend", 30.0);
+    let loose = with_constant(&with_both(skink, "segs", 1.15), "bend", 30.0);
     for ranges in leg_hinge_ranges(&body(&loose, INITIAL_LSYSTEM_ITERATIONS)) {
         assert!(
             close(&[ranges[1].0, ranges[1].1], &[-1.0, 1.0]),
@@ -672,17 +697,17 @@ fn the_axiom_bounds_what_a_constant_may_do() {
     );
 
     // A leg has three segments at most, and one at least.
-    let many = with_constant(skink, "segs", 9.0);
-    let lengths = leg_lengths(&body(&many, INITIAL_LSYSTEM_ITERATIONS + 1));
+    let many = with_both(skink, "segs", 9.0);
+    let lengths = leg_lengths(&body(&many, INITIAL_LSYSTEM_ITERATIONS));
     assert_eq!(lengths.len(), 4);
     assert!(lengths.iter().all(|leg| leg.len() == 3), "{lengths:?}");
-    let none = with_constant(skink, "segs", 0.1);
+    let none = with_both(skink, "segs", 0.1);
     let lengths = leg_lengths(&body(&none, INITIAL_LSYSTEM_ITERATIONS));
     assert_eq!(lengths.len(), 4);
     assert!(lengths.iter().all(|leg| close(leg, &[0.8])), "{lengths:?}");
 
-    // The trunk has six segments at most (the steps a body may be derived
-    // with), however many steps it gets, and one at least.
+    // The trunk has six segments at most, however many steps it gets, and one
+    // at least.
     let long = with_constant(skink, "trunk", 9.0);
     let trunk = trunk_hinge_ranges(&body(&long, 9));
     assert_eq!(trunk.len(), 6);
@@ -717,32 +742,34 @@ fn a_hip_stays_by_the_trunks_flank() {
             "{hips:?} for {want}"
         );
     };
-    for ((_, source), reach) in plans().zip([0.8, 0.8, 0.7]) {
+    for ((_, source), reach) in stiff_plans().zip([0.8, 0.8, 0.7]) {
         all_at(source, reach);
         // The trunk's radius 0.36, the leg's 0.2, and a quarter of a metre.
-        all_at(&with_constant(source, "reach", 3.0), 0.81);
-        all_at(&with_constant(source, "reach", 0.5), reach / 2.0);
+        all_at(&with_both(source, "reach", 3.0), 0.81);
+        all_at(&with_both(source, "reach", 0.5), reach / 2.0);
     }
     let skink = MORPHOLOGY_POOL[0];
-    let far = with_constant(skink, "reach", 3.0);
+    let far = with_both(skink, "reach", 3.0);
     // A thicker trunk or leg carries the hip further out with it.
     all_at(&with_constant(&far, "girth", 1.5), 0.99);
-    all_at(&with_constant(&far, "shank", 1.5), 0.91);
+    all_at(&with_both(&far, "shank", 1.5), 0.91);
     // The trunk the bound counts is the one the body has, 0.3 m at least:
     // under a thin trunk the skink's own reach is already too far.
     all_at(&with_constant(skink, "girth", 0.5), 0.75);
 }
 
-/// A fresh body has a step in hand: every plan is whole a step before the
-/// lab's starting count, and a step before that still lacks its hind feet's
-/// sensors (they arrive a step after the leg they end).
+/// A fresh body has a step in hand or more: the insect is whole after six
+/// steps, the others after four, and a step before that each still lacks its
+/// hind feet's sensors (they arrive a step after the leg they end).
 #[test]
 fn every_plan_is_whole_a_step_before_the_lab_derives_it() {
     for (name, source) in plans() {
+        let whole = if name == "Insect" { 6 } else { 4 };
+        assert!(whole < INITIAL_LSYSTEM_ITERATIONS);
         let ours = body(source, INITIAL_LSYSTEM_ITERATIONS);
-        let earlier = body(source, INITIAL_LSYSTEM_ITERATIONS - 1);
+        let earlier = body(source, whole);
         assert_eq!(build_of(&earlier), build_of(&ours), "{name}");
-        let too_early = body(source, INITIAL_LSYSTEM_ITERATIONS - 2);
+        let too_early = body(source, whole - 1);
         assert_eq!(too_early.num_outputs, ours.num_outputs, "{name}");
         assert_eq!(feet(&too_early) + 2, feet(&ours), "{name}");
     }
@@ -776,6 +803,103 @@ fn a_plans_conditions_hold_one_comparison() {
         let again = System::from_source(&stored).expect("the stored plan parses");
         assert_eq!(again.to_source(), stored, "{name}");
     }
+}
+
+/// A pair of legs leans, splays and twists by constants of its own, and the
+/// pairs behind it by theirs: a fifth more `splay` turns both front hips 12
+/// degrees outward, mirrored, and leaves the hind legs hanging.
+#[test]
+fn each_set_of_legs_has_measures_of_its_own() {
+    let skink = MORPHOLOGY_POOL[0];
+    // The way each foot points, as spawned, front pair first.
+    let ways = |source: &str| -> Vec<bevy::math::Vec3> {
+        let derived = body(source, INITIAL_LSYSTEM_ITERATIONS);
+        let spawned = spawn_rotation();
+        let mut feet: Vec<(bevy::math::Vec3, bevy::math::Vec3)> = derived
+            .blueprint
+            .modules
+            .values()
+            .filter(|m| m.sensors.iter().any(|s| s.sensor_type == SensorType::Touch))
+            .map(|m| {
+                let way = spawned * m.transform.1 * bevy::math::Vec3::Y;
+                (spawned * m.transform.0, way)
+            })
+            .collect();
+        feet.sort_by(|(a, _), (b, _)| b.x.total_cmp(&a.x));
+        feet.into_iter().map(|(_, way)| way).collect()
+    };
+    let down = |way: &bevy::math::Vec3| way.y < -0.9999;
+    assert!(ways(skink).iter().all(down), "{:?}", ways(skink));
+    for (constant, front) in [("splay", true), ("splay2", false)] {
+        let ways = ways(&with_constant(skink, constant, 1.2));
+        let (turned, hanging) = if front {
+            (&ways[..2], &ways[2..])
+        } else {
+            (&ways[2..], &ways[..2])
+        };
+        assert!(hanging.iter().all(down), "{constant}: {ways:?}");
+        let sine = 12f32.to_radians().sin();
+        assert!(
+            turned.iter().all(|way| (way.z.abs() - sine).abs() < 1e-3)
+                && turned[0].z * turned[1].z < 0.0,
+            "{constant}: {ways:?}"
+        );
+    }
+    let leaning = ways(&with_constant(skink, "lean", 1.2));
+    assert!(
+        leaning[0].x.abs() > 0.1 && (leaning[0].x - leaning[1].x).abs() < 1e-3,
+        "{leaning:?}"
+    );
+}
+
+/// The insect stands on six legs with a knee each: a thigh out and up from
+/// the hip, a shin straight down. Its hips lift the legs (they turn about the
+/// way it walks) and its knees swing them (they turn about the way across).
+#[test]
+fn the_insect_lifts_its_hips_and_swings_its_knees() {
+    let insect = body(MORPHOLOGY_POOL[3], INITIAL_LSYSTEM_ITERATIONS);
+    let bp = &insect.blueprint;
+    assert_eq!(insect.num_outputs, 15);
+    let (leg_of, spawned) = (legs(bp), spawn_rotation());
+    let footed: Vec<_> = bp
+        .modules
+        .iter()
+        .filter(|(_, m)| m.sensors.iter().any(|s| s.sensor_type == SensorType::Touch))
+        .map(|(&id, _)| id)
+        .collect();
+    // The tail is a chain of its own, without a foot.
+    let on_a_leg = |id| {
+        let leg = leg_of.get(id);
+        leg.is_some() && footed.iter().any(|foot| leg_of.get(foot) == leg)
+    };
+    let (mut hips, mut knees) = (0, 0);
+    for joint in &bp.joints {
+        let JointType::Hinge { axis } = joint.joint_type else {
+            continue;
+        };
+        if !on_a_leg(&joint.child_id) {
+            continue;
+        }
+        let (parent, child) = (&bp.modules[&joint.parent_id], &bp.modules[&joint.child_id]);
+        let turns_about = spawned * parent.transform.1 * axis;
+        let way = spawned * child.transform.1 * bevy::math::Vec3::Y;
+        if footed.contains(&joint.child_id) {
+            knees += 1;
+            assert!(
+                turns_about.z.abs() > 0.999,
+                "a knee turns about {turns_about}"
+            );
+            assert!(way.y < -0.999, "a shin points along {way}");
+        } else {
+            hips += 1;
+            assert!(
+                turns_about.x.abs() > 0.999,
+                "a hip turns about {turns_about}"
+            );
+            assert!((way.y + 0.5).abs() < 1e-3, "a thigh points along {way}");
+        }
+    }
+    assert_eq!((hips, knees), (6, 6));
 }
 
 /// The scout brings the lab's ultrasonic eye into the gene pool, on a stalk
@@ -831,8 +955,9 @@ fn the_scout_sees_and_the_eel_slides() {
 
 /// What breeding's body mutation makes of each plan, over 300 mutants: few
 /// are lost (no body, or too few motors to be scored) and a fair share come
-/// out with another build (measured over 60 000: 2 percent lost, 12 to 15
-/// rebuilt, of which 7 a third pair of legs and 3 a knee in every leg). Six
+/// out with another build (measured over 20 000: 2 percent lost; of the
+/// skink's 15 rebuilt, of which 7 with a third pair of legs and 6 with knees in
+/// one pair; of the insect's 6, half of them with a fourth pair). Six
 /// of the first catalogue's eight walkers changed their build in under one
 /// mutant in a hundred.
 #[test]
@@ -856,7 +981,7 @@ fn mutation_rebuilds_a_plan_without_losing_it() {
             "{name}: {lost} of {MUTANTS} mutants lost"
         );
         assert!(
-            rebuilt * 100 >= MUTANTS * 6,
+            rebuilt * 100 >= MUTANTS * 4,
             "{name}: only {rebuilt} of {MUTANTS} rebuilt"
         );
     }
@@ -930,7 +1055,7 @@ fn a_flipped_copy_of_the_limb_rule_wakes_no_finished_limb() {
     for (name, source) in plans() {
         let rule = source
             .lines()
-            .find(|line| line.starts_with("G("))
+            .find(|line| line.starts_with("H("))
             .expect("the limb rule");
         assert!(rule.contains(" : n > z -> "), "{name}: {rule}");
         let copies = format!(
@@ -938,11 +1063,11 @@ fn a_flipped_copy_of_the_limb_rule_wakes_no_finished_limb() {
             rule.replace(" : n > z -> ", " : n < z -> ")
         );
         let flipped = source.replace(rule, &copies);
-        for plan in [flipped.clone(), with_constant(&flipped, "segs", 1.15)] {
+        for plan in [flipped.clone(), with_both(&flipped, "segs", 1.15)] {
             let ours = if plan == flipped {
                 source.to_string()
             } else {
-                with_constant(source, "segs", 1.15)
+                with_both(source, "segs", 1.15)
             };
             for steps in 3..=INITIAL_LSYSTEM_ITERATIONS + 1 {
                 assert_eq!(
@@ -954,7 +1079,7 @@ fn a_flipped_copy_of_the_limb_rule_wakes_no_finished_limb() {
         }
 
         let system = System::from_source(source).expect("the plan parses");
-        let limb = system.interner.resolve_id("G").expect("the limb's symbol");
+        let limb = system.interner.resolve_id("H").expect("the limb's symbol");
         for rule in &system.rules[&limb] {
             let condition = rule.condition.as_ref().expect("a condition");
             assert!(
@@ -991,9 +1116,44 @@ Jl(-dl, dh, 4000, 5) J K(m, r) Y(n, k) \
 L(n - 100, m, r, fl, fh, fl, fh, k, c, a, b, w, el, eh, gl, gh, k2)\n\
 Y(n, k) : max(n, k) <= 150 -> St";
 
+/// The skink as it was written while every leg had the same measures, under
+/// the rule names `G` and `T`.
+const SKINK_OF_LIKE_LEGS: &str = "#define head 0.52\n\
+#define trunk 2.75\n\
+#define link 1.2\n\
+#define girth 0.36\n\
+#define leg 0.8\n\
+#define segs 1.35\n\
+#define shank 0.2\n\
+#define reach 0.8\n\
+#define yawl 0.5\n\
+#define yawr 0.5\n\
+#define fore 0.7\n\
+#define aft 0.7\n\
+#define bend 0.1\n\
+omega: O(head) Si f(0 - head) -(270) G(10 ^ (2 ^ min(6, max(1, round(trunk / link)))), \
+10, link, max(girth, 0.3), \
+min(yawl, 1.2), \
+min(yawr, 1.2), \
+min(yawl, 1.2), \
+min(yawr, 1.2), \
+1000, 10 ^ (2 ^ min(3, max(1, round(segs)))), \
+leg / min(3, max(1, round(segs))), \
+shank, min(reach, max(girth, 0.3) + shank + 0.25), \
+min(fore, 0.75), \
+min(aft, 0.75), \
+min(bend, 1), \
+min(bend, 1), \
+0)\n\
+G(n, z, m, r, dl, dh, fl, fh, k, c, a, b, w, el, eh, gl, gh, k2) : n > z -> \
+[ &(90) f(w) &(-90) -(90) /(90) G(c, z, a, b, el, eh, gl, gh, k2, z, 0, 0, 0, 0, 0, 0, 0, 1000) ] \
+[ &(-90) f(w) &(90) -(90) /(90) G(c, z, a, b, el, eh, gl, gh, k2, z, 0, 0, 0, 0, 0, 0, 0, 1000) ] Jl(-dl, dh, 4000, 5) J K(m, r) T(n, k) G(sqrt(n), \
+z, m, r, fl, fh, fl, fh, k, c, a, b, w, el, eh, gl, gh, k2)\n\
+T(n, k) : max(n, k) <= 300 -> St";
+
 /// A robot kept from before the rules were renamed still breeds with these
 /// plans. A child takes each rule from one parent or the other by its
-/// symbol, and the two grammars count differently: under one name, half the
+/// symbol, and each grammar hands its rules other parameters: under one name, half the
 /// children would pair an axiom with a rule that cannot read its counts.
 /// Under names of their own each child is a whole skink, of its first
 /// parent's kind, with the other's rules riding along unused.
@@ -1001,31 +1161,28 @@ Y(n, k) : max(n, k) <= 150 -> St";
 fn a_robot_kept_from_before_breeds_with_these_plans() {
     let mut rng = Pcg64::seed_from_u64(19);
     let ours = genotype(MORPHOLOGY_POOL[0], &mut rng);
-    let former = genotype(FORMER_SKINK, &mut rng);
     let skink = build_of(&scorable(&ours).expect("the skink is scorable"));
-    assert_eq!(
-        build_of(&scorable(&former).expect("the former skink is scorable")),
-        skink
-    );
-    for (first, second) in [(&ours, &former), (&former, &ours)] {
-        for _ in 0..20 {
-            let child = first.body_child(second, 0.0, &mut rng);
-            let grown = scorable(&child).expect("the child is scorable");
-            assert_eq!(build_of(&grown), skink);
-            let kind = if std::ptr::eq(first, &ours) {
-                "G("
-            } else {
-                "L("
-            };
-            let axiom = child.morphology.lines().find(|l| l.starts_with("omega"));
-            assert!(axiom.is_some_and(|axiom| axiom.contains(kind)), "{axiom:?}");
+    for (former, rule) in [(FORMER_SKINK, "L("), (SKINK_OF_LIKE_LEGS, "G(")] {
+        let former = genotype(former, &mut rng);
+        assert_eq!(
+            build_of(&scorable(&former).expect("the former skink is scorable")),
+            skink
+        );
+        for (first, second, kind) in [(&ours, &former, "H("), (&former, &ours, rule)] {
+            for _ in 0..20 {
+                let child = first.body_child(second, 0.0, &mut rng);
+                let grown = scorable(&child).expect("the child is scorable");
+                assert_eq!(build_of(&grown), skink);
+                let axiom = child.morphology.lines().find(|l| l.starts_with("omega"));
+                assert!(axiom.is_some_and(|axiom| axiom.contains(kind)), "{axiom:?}");
+            }
         }
     }
 }
 
 /// Every plan grows its limbs by the same two rules, so a child of any two
 /// plans is one of the family: a body the lab can score, on at least four
-/// stiff legs.
+/// legs, stiff ones unless a parent has knees.
 #[test]
 fn any_two_plans_cross_into_one_of_the_family() {
     let mut rng = Pcg64::seed_from_u64(13);
@@ -1042,7 +1199,9 @@ fn any_two_plans_cross_into_one_of_the_family() {
                     "{a_name} x {b_name}: {} feet",
                     feet(&grown)
                 );
-                assert_eq!(kneed_legs(&grown.blueprint), 0, "{a_name} x {b_name}");
+                if a_name != "Insect" && b_name != "Insect" {
+                    assert_eq!(kneed_legs(&grown.blueprint), 0, "{a_name} x {b_name}");
+                }
             }
         }
     }
@@ -1050,8 +1209,8 @@ fn any_two_plans_cross_into_one_of_the_family() {
 
 /// A child takes each constant whole from one parent or the other, so what
 /// a threshold grew is inherited or it is not: of the children of a skink
-/// whose legs have split and one whose legs have not, about half have four
-/// knees and the rest none. (Averaged, as constants once were, `segs` came
+/// whose front legs have split and one whose legs have not, about half have
+/// two knees and the rest none. (Averaged, as constants once were, `segs` came
 /// out at 1.45 in every child and no child had a knee.)
 #[test]
 fn a_child_inherits_a_knee_whole_or_not_at_all() {
@@ -1064,8 +1223,8 @@ fn a_child_inherits_a_knee_whole_or_not_at_all() {
             let child = pair.0.body_child(pair.1, 0.0, &mut rng);
             let grown = scorable(&child).expect("the child is scorable");
             let knees = kneed_legs(&grown.blueprint);
-            assert!(knees == 0 || knees == 4, "{knees} knees");
-            kneed += usize::from(knees == 4);
+            assert!(knees == 0 || knees == 2, "{knees} knees");
+            kneed += usize::from(knees == 2);
         }
     }
     assert!((25..=55).contains(&kneed), "{kneed} of 80 children kneed");

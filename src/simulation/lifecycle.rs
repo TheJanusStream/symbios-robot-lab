@@ -120,11 +120,19 @@ pub fn brain_config(num_inputs: usize, num_outputs: usize) -> NeatConfig {
 }
 
 /// A morphology drawn uniformly from the presets and the runtime pool, or
-/// from the runtime pool alone where it stands in for the presets.
-pub fn pick_morphology(runtime_pool: &RuntimeMorphologyPool, rng: &mut impl Rng) -> String {
+/// from the runtime pool alone where it stands in for the presets, or the
+/// one preset `plan` names.
+pub fn pick_morphology(
+    runtime_pool: &RuntimeMorphologyPool,
+    plan: Option<usize>,
+    rng: &mut impl Rng,
+) -> String {
     let runtime = runtime_pool.sources();
     if runtime_pool.stands_alone() {
         return runtime[rng.random_range(0..runtime.len())].1.clone();
+    }
+    if let Some(source) = plan.and_then(|plan| MORPHOLOGY_POOL.get(plan)) {
+        return (*source).to_string();
     }
     let pick = rng.random_range(0..MORPHOLOGY_POOL.len() + runtime.len());
     match MORPHOLOGY_POOL.get(pick) {
@@ -173,17 +181,18 @@ pub fn fresh_agent(
     ))
 }
 
-/// A fresh agent from the presets and the runtime pool (or from the pool
-/// alone where it stands in for them), retrying a few draws if a
-/// morphology fails to derive.
+/// A fresh agent from the presets and the runtime pool (see
+/// [`pick_morphology`]), retrying a few draws if a morphology fails to
+/// derive.
 pub fn fresh_agent_from_pool(
     runtime_pool: &RuntimeMorphologyPool,
+    plan: Option<usize>,
     encoding: BrainEncoding,
     senses: Senses,
     rng: &mut impl Rng,
 ) -> Option<Agent> {
     (0..FRESH_ATTEMPTS).find_map(|_| {
-        let morphology = pick_morphology(runtime_pool, rng);
+        let morphology = pick_morphology(runtime_pool, plan, rng);
         fresh_agent(&morphology, encoding, senses, rng)
     })
 }
@@ -232,7 +241,13 @@ pub fn start_new_run(
     let mut agents = derive_offspring(arrivals, config.senses(), rng.rng());
     let num_fresh = config.population_size - agents.len();
     agents.extend((0..num_fresh).filter_map(|_| {
-        fresh_agent_from_pool(&runtime_pool, config.brain, config.senses(), rng.rng())
+        fresh_agent_from_pool(
+            &runtime_pool,
+            config.plan,
+            config.brain,
+            config.senses(),
+            rng.rng(),
+        )
     }));
     for agent in &mut agents {
         agent.genotype.id = ids.issue();
@@ -251,6 +266,7 @@ pub fn start_new_run(
 mod tests {
     use super::*;
     use crate::core::fixtures::{self, HEXAPOD, QUADRUPED};
+    use crate::core::presets::plan_named;
     use crate::simulation::hyperneat::{CPPN_INPUTS, CPPN_OUTPUTS};
     use rand::SeedableRng;
     use rand_pcg::Pcg64;
@@ -282,11 +298,22 @@ mod tests {
         let mut pool = RuntimeMorphologyPool::default();
         pool.upsert("crawler.lsys".into(), fixtures::CRAWLER.into());
         let mut rng = Pcg64::seed_from_u64(9);
-        let joined: Vec<String> = (0..64).map(|_| pick_morphology(&pool, &mut rng)).collect();
+        let joined: Vec<String> = (0..64)
+            .map(|_| pick_morphology(&pool, None, &mut rng))
+            .collect();
         assert!(joined.iter().any(|plan| plan == fixtures::CRAWLER));
         assert!(joined.iter().any(|plan| plan != fixtures::CRAWLER));
+        // One plan asked for is all that is drawn, unless the pool stands
+        // alone.
+        let insect = plan_named("insect").expect("a plan");
+        assert!(
+            (0..64)
+                .all(|_| pick_morphology(&pool, Some(insect), &mut rng) == MORPHOLOGY_POOL[insect])
+        );
         pool.stand_alone(true);
-        assert!((0..64).all(|_| pick_morphology(&pool, &mut rng) == fixtures::CRAWLER));
+        for plan in [None, Some(insect)] {
+            assert!((0..64).all(|_| pick_morphology(&pool, plan, &mut rng) == fixtures::CRAWLER));
+        }
     }
 
     /// A grammar that doubles its parts with every step builds a body while

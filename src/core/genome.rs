@@ -10,6 +10,27 @@ use symbios::system::mutate::{
 use symbios_genetics::Genotype;
 use symbios_neat::NeatGenome;
 
+/// What sets how strongly a robot's hinge motors pull toward their targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MotorRule {
+    /// The physics engine's own spring, whose strength follows the inertia
+    /// of the two parts at the joint alone. Every robot had it before the
+    /// lab sized motors: a leg cut in two pulls with a third of the whole
+    /// leg's strength, whatever it has to carry.
+    Parts,
+    /// Sized by the robot's weight, as muscles are by what they carry (see
+    /// [`crate::simulation::brain::MOTOR_STIFFNESS_PER_KG`]).
+    Weight,
+}
+
+impl MotorRule {
+    /// The motors of robots saved before the lab sized them: they walk as
+    /// they were bred to.
+    pub fn legacy() -> Self {
+        MotorRule::Parts
+    }
+}
+
 /// Combined genotype for body (L-System morphology) and brain (NEAT genome).
 ///
 /// Implements `Genotype` for mutation and crossover. The L-System is mutated
@@ -70,6 +91,12 @@ pub struct AgentGenotype {
     /// robot bred to walk forward, which has no reflex.
     #[serde(default)]
     pub steering_gain: f32,
+
+    /// What sets the strength of its motors. Not evolved: a child keeps the
+    /// rule of the parent whose brain it takes first, since a brain is
+    /// tuned to its motors.
+    #[serde(default = "MotorRule::legacy")]
+    pub motors: MotorRule,
 }
 
 /// The strongest steering reflex a robot may evolve.
@@ -79,12 +106,13 @@ const STEERING_STEP: f32 = 0.25;
 
 /// L-System derivation steps a fresh genotype starts with: one more than
 /// the body plans need (a trunk segment a step, then its legs' segments,
-/// then their feet's sensors), so that what a single mutation grows, a
-/// third pair of legs or a knee in every leg, is whole at once and need not
-/// wait for a second mutation to lend it a step.
-pub const INITIAL_LSYSTEM_ITERATIONS: usize = 5;
+/// then their feet's sensors: six for the insect), so that what a single
+/// mutation grows, another pair of legs or a knee in every leg, is whole at
+/// once and need not wait for a second mutation to lend it a step. A body
+/// that needs fewer is finished sooner and stays as it is.
+pub const INITIAL_LSYSTEM_ITERATIONS: usize = 7;
 /// The most derivation steps mutation lets a body grow with.
-pub const MAX_LSYSTEM_ITERATIONS: usize = 6;
+pub const MAX_LSYSTEM_ITERATIONS: usize = 8;
 
 /// The clock frequency (Hz) the lab used for every robot before robots
 /// evolved their own, near a legged animal's stride rate.
@@ -133,6 +161,7 @@ impl AgentGenotype {
             body_age: 0,
             id: 0,
             steering_gain: 0.0,
+            motors: MotorRule::Weight,
         }
     }
 
@@ -382,6 +411,7 @@ impl Genotype for AgentGenotype {
             body_age: 0,
             id: 0,
             steering_gain: pick_gain(self.steering_gain, other.steering_gain, rng),
+            motors: self.motors,
         }
     }
 }
@@ -484,6 +514,34 @@ mod tests {
         };
         let child = a.crossover(&b, &mut rng);
         assert!(child.rhythm_hz == 0.5 || child.rhythm_hz == 3.0);
+    }
+
+    /// New robots' motors are sized by weight. A robot saved before the lab
+    /// did so has no word of its motors and keeps the engine's, and so do the
+    /// children that take its brain.
+    #[test]
+    fn a_robot_keeps_the_motors_its_brain_was_bred_with() {
+        let mut rng = Pcg64::seed_from_u64(10);
+        let new = make_genotype(&mut rng);
+        assert_eq!(new.motors, MotorRule::Weight);
+        let mut saved = serde_json::to_value(&new).expect("serializes");
+        assert_eq!(saved["motors"], "Weight");
+        saved
+            .as_object_mut()
+            .expect("an object")
+            .remove("motors")
+            .expect("the field");
+        let old: AgentGenotype = serde_json::from_value(saved).expect("an old robot reads");
+        assert_eq!(old.motors, MotorRule::Parts);
+        for (first, second) in [(&old, &new), (&new, &old)] {
+            for child in [
+                first.body_child(second, 0.3, &mut rng),
+                first.brain_child(second, 0.3, &mut rng),
+                first.crossover(second, &mut rng),
+            ] {
+                assert_eq!(child.motors, first.motors);
+            }
+        }
     }
 
     #[test]

@@ -204,26 +204,37 @@ pub enum Terrain {
     /// Hills tens of metres across and up to 3 m high: slopes to climb and
     /// descend.
     Hilly,
+    /// Square tiles 1.5 m across, each at its own height up to 20 cm: steps
+    /// up and down with every stride. The ground where joints pay: the
+    /// insect, bred alone, goes further here than the four-legged plans.
+    Steps,
 }
 
 impl Terrain {
-    pub const ALL: [Terrain; 3] = [Terrain::Flat, Terrain::Rough, Terrain::Hilly];
+    pub const ALL: [Terrain; 4] = [
+        Terrain::Flat,
+        Terrain::Rough,
+        Terrain::Hilly,
+        Terrain::Steps,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Terrain::Flat => "Flat",
             Terrain::Rough => "Rough",
             Terrain::Hilly => "Hilly",
+            Terrain::Steps => "Steps",
         }
     }
 
     /// Parses the short names the headless CLI accepts (`flat`, `rough`,
-    /// `hilly`).
+    /// `hilly`, `steps`).
     pub fn from_cli_name(name: &str) -> Option<Self> {
         match name {
             "flat" => Some(Terrain::Flat),
             "rough" => Some(Terrain::Rough),
             "hilly" => Some(Terrain::Hilly),
+            "steps" => Some(Terrain::Steps),
             _ => None,
         }
     }
@@ -252,6 +263,13 @@ pub struct LabConfig {
     /// NEAT's). Bred robots keep their parents' encoding, so changing it
     /// mid-run reaches the whole population only after a restart.
     pub brain: BrainEncoding,
+    /// The one body plan (its place in
+    /// [`crate::core::presets::MORPHOLOGY_POOL`]) fresh robots are drawn from,
+    /// `None` for all of them and any loaded ones. Evolution climbs the hill
+    /// it starts on, and among several plans the one that learns to walk
+    /// first takes over the gene pool, so a plan that needs longer (the
+    /// insect) is best bred from the start of a run on its own.
+    pub plan: Option<usize>,
     pub mutation_rate: f32,
     /// Each child varies either its body (crossed and mutated, keeping the
     /// fitter parent's brain) or its brain (keeping that parent's body), half
@@ -301,9 +319,10 @@ pub struct LabConfig {
     /// The two traits the quality-diversity algorithms spread robots over:
     /// gait, body, or feet and duty factor.
     pub descriptor: QdDescriptor,
-    /// The ground: flat, or rough or hilly ground generated afresh each
-    /// generation (from the run's seed and the generation), so no gait wins
-    /// by fitting one patch of ground. Takes effect from the next generation.
+    /// The ground: flat, or rough, hilly or stepped ground generated afresh
+    /// each generation (from the run's seed and the generation), so no gait
+    /// wins by fitting one patch of ground. Takes effect from the next
+    /// generation.
     pub terrain: Terrain,
     /// What robots are scored on: walking forward, or walking to a target
     /// whose bearing their brains read. New robots get the task's brain
@@ -383,6 +402,7 @@ impl Default for LabConfig {
             auto_restart: true,
             algorithm: GeneticAlgorithm::default(),
             brain: BrainEncoding::HyperNeat,
+            plan: None,
             mutation_rate: 0.3,
             vary_body_or_brain: true,
             protect_new_bodies: false,
@@ -461,7 +481,7 @@ mod tests {
 
     #[test]
     fn every_terrain_has_a_cli_name() {
-        for (name, terrain) in ["flat", "rough", "hilly"].iter().zip(Terrain::ALL) {
+        for (name, terrain) in ["flat", "rough", "hilly", "steps"].iter().zip(Terrain::ALL) {
             assert_eq!(Terrain::from_cli_name(name), Some(terrain));
         }
         assert_eq!(Terrain::from_cli_name("steep"), None);

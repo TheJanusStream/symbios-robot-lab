@@ -9,7 +9,7 @@ use crate::core::population::Population;
 use crate::simulation::body::{SpawnedBody, SpawnedJoint, legs, spawn_body};
 use crate::simulation::brain::{
     DEFAULT_HINGE_RANGE, DEFAULT_SLIDER_RANGE, DrivenJoint, MAX_MOTOR_TORQUE, MAX_PRISMATIC_FORCE,
-    RobotBrain, Steering, compile_brain, motor_effort,
+    RobotBrain, Steering, compile_brain, hinge_stiffness, motor_effort,
 };
 use crate::simulation::clock::GenerationClock;
 use crate::simulation::hyperneat::joint_sides;
@@ -148,6 +148,7 @@ pub fn spawn_robot<B: Bundle>(
             prismatic_joints: wiring.prismatic_joints,
             parts,
             rhythm_hz: robot.genotype.rhythm_hz,
+            hinge_stiffness: hinge_stiffness(robot.genotype.motors, body.total_mass),
             tilt_input: robot.senses.tilt.then(|| {
                 InputLayout::of_blueprint(robot.blueprint)
                     .with_senses(robot.senses)

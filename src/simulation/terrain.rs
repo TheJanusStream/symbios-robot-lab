@@ -1,8 +1,8 @@
-//! The ground robots walk on: the flat arena floor, or a patch of rough or
-//! hilly ground laid over it, generated afresh each generation from the run's
-//! seed and the generation. Every generation walks new ground, so no gait
-//! wins by fitting one patch, and runs with the same seed walk the same
-//! grounds. The windowed app draws the patch from the same height map.
+//! The ground robots walk on: the flat arena floor, or a patch of rough,
+//! hilly or stepped ground laid over it, generated afresh each generation
+//! from the run's seed and the generation. Every generation walks new ground,
+//! so no gait wins by fitting one patch, and runs with the same seed walk the
+//! same grounds. The windowed app draws the patch from the same height map.
 
 use crate::core::config::{LabConfig, Terrain};
 use crate::core::population::Population;
@@ -13,31 +13,91 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy_symbios_ground::{FbmNoise, HeightMap, TerrainGenerator, build_heightfield_collider};
 
-/// Samples along each side of the patch, one a metre: a 192 m square centred
+/// The patch's side (m), from its first sample to its last: a square centred
 /// on the origin, wider than the spawn grid of the largest population (100
 /// robots, 100 m) plus the furthest walks.
-const PATCH_SAMPLES: usize = 193;
-/// Metres between samples.
-const PATCH_SCALE: f32 = 1.0;
+const PATCH_EXTENT: f32 = 192.0;
 /// Width (m) of the band along the patch's edge over which it eases down to
 /// the floor.
 const EDGE_FADE: f32 = 16.0;
 
-/// The patch's side (m), from its first sample to its last.
-fn patch_extent() -> f32 {
-    (PATCH_SAMPLES - 1) as f32 * PATCH_SCALE
-}
-
 /// How a terrain's patch is generated.
 struct Relief {
-    /// Noise cells across the patch: its features are about
-    /// `patch_extent / cells` metres across.
-    cells: f32,
-    /// Octaves of noise, each twice as fine and `persistence` as tall.
-    octaves: u32,
-    persistence: f32,
+    shape: Shape,
     /// The highest the patch rises (m).
     height: f32,
+    /// Samples a metre: what lies between two is a slope.
+    fineness: usize,
+}
+
+enum Shape {
+    /// Bumps of noise.
+    Noise {
+        /// Noise cells across the patch: its features are about
+        /// `PATCH_EXTENT / cells` metres across.
+        cells: f32,
+        /// Octaves of noise, each twice as fine and `persistence` as tall.
+        octaves: u32,
+        persistence: f32,
+    },
+    /// Square tiles `side` metres across, each level and at a height of its
+    /// own, evenly drawn.
+    Tiles { side: f32 },
+}
+
+impl Relief {
+    /// Samples along each side of the patch.
+    fn samples(&self) -> usize {
+        PATCH_EXTENT as usize * self.fineness + 1
+    }
+
+    /// Metres between samples.
+    fn spacing(&self) -> f32 {
+        1.0 / self.fineness as f32
+    }
+
+    /// The patch's heights as shares of the highest, before its edges ease
+    /// down to the floor.
+    fn shares(&self, seed: u64) -> HeightMap {
+        let mut map = HeightMap::new(self.samples(), self.samples(), self.spacing());
+        match self.shape {
+            Shape::Noise {
+                cells,
+                octaves,
+                persistence,
+            } => {
+                FbmNoise {
+                    seed,
+                    octaves,
+                    persistence,
+                    lacunarity: 2.0,
+                    base_frequency: cells,
+                }
+                .generate(&mut map);
+                map.normalize();
+            }
+            Shape::Tiles { side } => {
+                let tile = |sample: usize| (sample as f32 * self.spacing() / side) as u64;
+                for z in 0..self.samples() {
+                    for x in 0..self.samples() {
+                        map.set(x, z, tile_share(seed, tile(x), tile(z)));
+                    }
+                }
+            }
+        }
+        map
+    }
+}
+
+/// How high the tile in column `x` and row `z` lies, as a share of the
+/// highest: its place and the seed, mixed (splitmix64's finisher).
+fn tile_share(seed: u64, x: u64, z: u64) -> f32 {
+    let mut h =
+        seed ^ x.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ z.wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    (h >> 40) as f32 / (1u64 << 24) as f32
 }
 
 fn relief(terrain: Terrain) -> Option<Relief> {
@@ -45,17 +105,30 @@ fn relief(terrain: Terrain) -> Option<Relief> {
         Terrain::Flat => None,
         // Bumps about 2 m across, with finer unevenness on them.
         Terrain::Rough => Some(Relief {
-            cells: 96.0,
-            octaves: 3,
-            persistence: 0.5,
+            shape: Shape::Noise {
+                cells: 96.0,
+                octaves: 3,
+                persistence: 0.5,
+            },
             height: 0.2,
+            fineness: 1,
         }),
         // Hills about 40 m across, with gentler rises on their flanks.
         Terrain::Hilly => Some(Relief {
-            cells: 5.0,
-            octaves: 4,
-            persistence: 0.4,
+            shape: Shape::Noise {
+                cells: 5.0,
+                octaves: 4,
+                persistence: 0.4,
+            },
             height: 3.0,
+            fineness: 1,
+        }),
+        // Tiles about as long as a robot's stride, their edges a third of a
+        // metre wide.
+        Terrain::Steps => Some(Relief {
+            shape: Shape::Tiles { side: 1.5 },
+            height: 0.2,
+            fineness: 3,
         }),
     }
 }
@@ -70,6 +143,8 @@ pub fn ground_seed(run_seed: u64, generation: usize) -> u64 {
 pub struct Ground {
     /// The patch's heights (m above the floor); `None` on flat ground.
     map: Option<HeightMap>,
+    /// Metres between the patch's samples.
+    spacing: f32,
     /// The terrain and seed the patch was generated from.
     built: Option<(Terrain, u64)>,
 }
@@ -85,21 +160,11 @@ impl Ground {
         let Some(relief) = relief(terrain) else {
             return Self::default();
         };
-        let mut map = HeightMap::new(PATCH_SAMPLES, PATCH_SAMPLES, PATCH_SCALE);
-        FbmNoise {
-            seed,
-            octaves: relief.octaves,
-            persistence: relief.persistence,
-            lacunarity: 2.0,
-            base_frequency: relief.cells,
-        }
-        .generate(&mut map);
-        map.normalize();
-        let extent = patch_extent();
-        for z in 0..PATCH_SAMPLES {
-            for x in 0..PATCH_SAMPLES {
-                let (u, v) = (x as f32 * PATCH_SCALE, z as f32 * PATCH_SCALE);
-                let edge = u.min(v).min(extent - u).min(extent - v);
+        let mut map = relief.shares(seed);
+        for z in 0..relief.samples() {
+            for x in 0..relief.samples() {
+                let (u, v) = (x as f32 * relief.spacing(), z as f32 * relief.spacing());
+                let edge = u.min(v).min(PATCH_EXTENT - u).min(PATCH_EXTENT - v);
                 let t = (edge / EDGE_FADE).clamp(0.0, 1.0);
                 let fade = t * t * (3.0 - 2.0 * t);
                 let height = map.get(x, z) * relief.height * fade;
@@ -108,6 +173,7 @@ impl Ground {
         }
         Self {
             map: Some(map),
+            spacing: relief.spacing(),
             built: Some((terrain, seed)),
         }
     }
@@ -118,9 +184,9 @@ impl Ground {
         let Some(map) = &self.map else {
             return 0.0;
         };
-        let half = patch_extent() / 2.0;
+        let half = PATCH_EXTENT / 2.0;
         let (u, v) = (x + half, z + half);
-        let on_patch = |w: f32| (0.0..=patch_extent()).contains(&w);
+        let on_patch = |w: f32| (0.0..=PATCH_EXTENT).contains(&w);
         if on_patch(u) && on_patch(v) {
             map.get_height_at(u, v)
         } else {
@@ -134,7 +200,7 @@ impl Ground {
         if self.map.is_none() {
             return 0.0;
         }
-        let step = PATCH_SCALE / 2.0;
+        let step = self.spacing / 2.0;
         let steps = |span: f32| (span / step).ceil().max(1.0) as usize;
         let (nx, nz) = (steps(max.x - min.x), steps(max.y - min.y));
         let mut highest = 0.0_f32;
@@ -151,7 +217,7 @@ impl Ground {
     /// The patch's height map and the world position of its first sample,
     /// where its mesh starts; `None` on flat ground.
     pub fn patch(&self) -> Option<(&HeightMap, Vec3)> {
-        let half = patch_extent() / 2.0;
+        let half = PATCH_EXTENT / 2.0;
         self.map
             .as_ref()
             .map(|map| (map, Vec3::new(-half, 0.0, -half)))
@@ -165,8 +231,9 @@ impl Ground {
 }
 
 /// Lays the ground for the generation about to spawn (the clock stops
-/// between generations): a new patch each generation on rough or hilly
-/// terrain, none on flat. A terrain chosen mid-generation waits for the next.
+/// between generations): a new patch each generation on rough, hilly or
+/// stepped terrain, none on flat. A terrain chosen mid-generation waits for
+/// the next.
 pub fn lay_ground(
     mut commands: Commands,
     config: Res<LabConfig>,
@@ -227,7 +294,11 @@ mod tests {
     /// middle and eases down to the floor at its edge.
     #[test]
     fn a_patch_stays_within_its_height_and_meets_the_floor() {
-        for (terrain, height) in [(Terrain::Rough, 0.2), (Terrain::Hilly, 3.0)] {
+        for (terrain, height) in [
+            (Terrain::Rough, 0.2),
+            (Terrain::Hilly, 3.0),
+            (Terrain::Steps, 0.2),
+        ] {
             let ground = Ground::generate(terrain, 7);
             let (map, origin) = ground.patch().expect("a patch");
             assert_eq!(origin, Vec3::new(-96.0, 0.0, -96.0));
@@ -247,6 +318,25 @@ mod tests {
             assert!(middle > 0.0, "{terrain}: flat in the middle");
             assert!(middle >= ground.height_at(0.0, 0.0));
         }
+    }
+
+    /// A tile is level, and its neighbours lie at heights of their own.
+    #[test]
+    fn stepped_ground_is_made_of_level_tiles() {
+        let ground = Ground::generate(Terrain::Steps, 7);
+        let mut heights = Vec::new();
+        for column in 0..20 {
+            // The tiles count from the patch's corner, 96 m from the middle.
+            let middle = |i: i32| -96.0 + 1.5 * (54 + i) as f32 + 0.75;
+            let (x, z) = (middle(column), middle(3));
+            let height = ground.height_at(x, z);
+            for (dx, dz) in [(-0.3, 0.0), (0.3, 0.3), (0.0, -0.3)] {
+                assert!((ground.height_at(x + dx, z + dz) - height).abs() < 1e-5);
+            }
+            heights.push(height);
+        }
+        let steps = heights.windows(2).filter(|w| (w[0] - w[1]).abs() > 0.02);
+        assert!(steps.count() > 10, "{heights:?}");
     }
 
     #[test]

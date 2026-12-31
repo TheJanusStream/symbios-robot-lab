@@ -223,7 +223,13 @@ fn breed_generation(
         agent.retest = true;
     }
     while agents.len() < config.population_size {
-        match fresh_agent_from_pool(runtime_pool, config.brain, config.senses(), rng) {
+        match fresh_agent_from_pool(
+            runtime_pool,
+            config.plan,
+            config.brain,
+            config.senses(),
+            rng,
+        ) {
             Some(agent) => agents.push(agent),
             None => break,
         }

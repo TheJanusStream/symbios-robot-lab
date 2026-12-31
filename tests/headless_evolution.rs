@@ -5,8 +5,8 @@ use bevy::math::Vec2;
 use rand::SeedableRng;
 use rand_pcg::Pcg64;
 use symbios_robot_lab::core::config::{BrainEncoding, GeneticAlgorithm, LabConfig, Task, Terrain};
-use symbios_robot_lab::core::genome::AgentGenotype;
-use symbios_robot_lab::core::presets::{MORPHOLOGY_POOL, PLAN_NAMES};
+use symbios_robot_lab::core::genome::{AgentGenotype, MotorRule};
+use symbios_robot_lab::core::presets::{MORPHOLOGY_POOL, PLAN_NAMES, plan_named};
 use symbios_robot_lab::headless::{
     FRESH_CLONES, FRESH_SPOT_REACH, FreshSpots, HeadlessLab, condition_means, fresh_scores,
     fresh_walks, fresh_walks_from,
@@ -122,31 +122,30 @@ fn protecting_new_bodies_runs_whole_generations() {
     assert_eq!(history, run(config(), 3));
 }
 
-/// Robots walk rough ground laid afresh each generation, and a seed repeats
-/// the run, grounds included.
+/// Robots walk rough and stepped ground laid afresh each generation, and a
+/// seed repeats the run, grounds included.
 #[test]
-fn rough_ground_is_laid_afresh_each_generation() {
-    let config = || LabConfig {
-        terrain: Terrain::Rough,
-        ..small_config(13)
-    };
-    let mut lab = HeadlessLab::new(config());
-    let history = lab.run(2, |_| {}).expect("finishes").history.clone();
-    for summary in &history {
-        assert_eq!(summary.evaluated, 12);
+fn uneven_ground_is_laid_afresh_each_generation() {
+    for terrain in [Terrain::Rough, Terrain::Steps] {
+        let config = || LabConfig {
+            terrain,
+            ..small_config(13)
+        };
+        let mut lab = HeadlessLab::new(config());
+        let history = lab.run(2, |_| {}).expect("finishes").history.clone();
+        for summary in &history {
+            assert_eq!(summary.evaluated, 12);
+            assert!(summary.exploded < 12, "every robot exploded on {terrain}");
+        }
+        let ground = lab.app_mut().world().resource::<Ground>();
+        let (laid, seed) = ground.built().expect("a patch was laid");
+        assert_eq!(laid, terrain);
         assert!(
-            summary.exploded < 12,
-            "every robot exploded on rough ground"
+            [ground_seed(13, 1), ground_seed(13, 2)].contains(&seed),
+            "{terrain} was not laid afresh"
         );
+        assert_eq!(history, run(config(), 2));
     }
-    let ground = lab.app_mut().world().resource::<Ground>();
-    let (terrain, seed) = ground.built().expect("a patch was laid");
-    assert_eq!(terrain, Terrain::Rough);
-    assert!(
-        [ground_seed(13, 1), ground_seed(13, 2)].contains(&seed),
-        "the ground was not laid afresh"
-    );
-    assert_eq!(history, run(config(), 2));
 }
 
 /// In the target task every robot gets its own target and reads its
@@ -367,7 +366,17 @@ fn a_run_breeds_from_the_plans_it_is_given() {
     let agents = &lab.population().agents;
     assert!(agents.iter().all(|a| has_eye(&a.genotype.morphology)));
 
-    // Without them, the lab's three plans all turn up; and so they do when
+    // One of the lab's own plans, asked for by name, is all that is bred from
+    // as well.
+    let mut lab = HeadlessLab::new(LabConfig {
+        plan: plan_named("scout"),
+        ..small_config(41)
+    });
+    lab.run(2, |_| {}).expect("finishes");
+    let agents = &lab.population().agents;
+    assert!(agents.iter().all(|a| has_eye(&a.genotype.morphology)));
+
+    // Without them, the lab's plans all turn up; and so they do when
     // the plans named first are taken back.
     let mut lab = HeadlessLab::new(small_config(41));
     lab.run(1, |_| {}).expect("finishes");
@@ -484,6 +493,33 @@ fn a_joint_without_effort_has_no_motor() {
     assert!(with_motors.iter().all(|w| *w > 0.0), "{with_motors:?}");
     let without = work(&limp);
     assert!(without.iter().all(|w| *w == 0.0), "{without:?}");
+}
+
+/// Motors sized by weight carry a robot on legs with knees, whose light
+/// shins the engine's own motors hardly move; a robot saved before the lab
+/// sized them keeps those, and walks as it did.
+#[test]
+fn a_saved_robot_keeps_the_motors_it_was_bred_with() {
+    let new = AgentGenotype::new(
+        MORPHOLOGY_POOL[plan_named("insect").expect("a plan")].to_string(),
+        1,
+        BrainEncoding::HyperNeat,
+        fresh_cppn(&mut Pcg64::seed_from_u64(5)),
+    );
+    let old = AgentGenotype {
+        motors: MotorRule::Parts,
+        ..new.clone()
+    };
+    let config = small_config(31);
+    let height = |genotype: &AgentGenotype| {
+        let walks = fresh_walks(&config, genotype, 1);
+        walks.iter().map(|w| w.trajectory.avg_height).sum::<f32>() / walks.len() as f32
+    };
+    let (sized, engine) = (height(&new), height(&old));
+    assert!(
+        sized > engine + 0.05,
+        "{sized} m high with motors sized by weight, {engine} m with the engine's"
+    );
 }
 
 /// A walk measures what the fitness and the economy objective are made of:

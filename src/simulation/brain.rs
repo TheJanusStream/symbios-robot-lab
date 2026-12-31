@@ -3,7 +3,7 @@
 //! whose outputs drive the robot's joint motors.
 
 use crate::core::config::{BrainEncoding, Senses};
-use crate::core::genome::AgentGenotype;
+use crate::core::genome::{AgentGenotype, MotorRule};
 use crate::simulation::clock::GenerationClock;
 use crate::simulation::hyperneat::{CPPN_INPUTS, CPPN_OUTPUTS, Substrate, paint_brain};
 use crate::simulation::supg::{SUPG_INPUTS, SUPG_OUTPUTS, SupgBrain};
@@ -232,6 +232,9 @@ pub struct RobotBrain {
     pub parts: Vec<Entity>,
     /// Frequency (Hz) of the clock this brain reads, from the genotype.
     pub rhythm_hz: f32,
+    /// How strongly each hinge motor pulls toward its target (N m a
+    /// radian); `None` leaves the engine's own spring (see [`hinge_stiffness`]).
+    pub hinge_stiffness: Option<f32>,
     /// The steering reflex of a robot walking to targets.
     pub steering: Option<Steering>,
     /// Where the brain reads its body's tilt, with the tilt sense.
@@ -312,14 +315,63 @@ impl RobotBrain {
     }
 }
 
+/// How strongly a hinge motor pulls toward its target, per kilogram of robot
+/// (N m a radian and kg), under [`MotorRule::Weight`]: 1500 N m a radian for
+/// a robot of 250 kg.
+///
+/// The engine's own motor is a spring of 5 Hz, whose strength is that
+/// frequency squared over the summed inverse inertia of the two parts at the
+/// joint. It knows nothing of the load: a skink's whole leg pulls with 1600
+/// to 1900 N m a radian, the same leg cut in two with 600, and a robot with
+/// knees sinks to its belly. Over 8 seeds of 100 generations on stepped
+/// ground, a six-legged body with two motors a leg walked 17.6 m with motors
+/// sized by weight and 2.5 m with the engine's. Twice this strength walked
+/// less far on the flat floor (31.6 m against 41.7).
+pub const MOTOR_STIFFNESS_PER_KG: f32 = 6.0;
+
+/// The engine's own motor frequency (Hz), below which a motor sized by
+/// weight does not go.
+const ENGINE_MOTOR_HZ: f32 = 5.0;
+
+/// The stiffness of the hinge motors `rule` gives a robot of `mass` kg.
+pub fn hinge_stiffness(rule: MotorRule, mass: f32) -> Option<f32> {
+    match rule {
+        MotorRule::Parts => None,
+        MotorRule::Weight => Some(MOTOR_STIFFNESS_PER_KG * mass),
+    }
+}
+
+/// The frequency (Hz) at which a hinge between two parts is a spring of
+/// `stiffness` (N m a radian), at least [`ENGINE_MOTOR_HZ`]. The engine's
+/// spring pulls with `(tau hz)^2 / w` a radian, `w` the parts' summed
+/// inverse inertia about the hinge.
+fn motor_hz(
+    stiffness: f32,
+    joint: &RevoluteJoint,
+    (rotation1, inertia1): (&Rotation, &ComputedAngularInertia),
+    (rotation2, inertia2): (&Rotation, &ComputedAngularInertia),
+) -> f32 {
+    let basis = joint.local_basis1().unwrap_or(Quat::IDENTITY);
+    let axis = rotation1.0 * basis * joint.hinge_axis;
+    let inverse_inertia = |rotation: &Rotation, inertia: &ComputedAngularInertia| {
+        axis.dot(inertia.rotated(rotation.0).inverse_tensor() * axis)
+    };
+    let w = inverse_inertia(rotation1, inertia1) + inverse_inertia(rotation2, inertia2);
+    let hz = (stiffness * w).sqrt() / std::f32::consts::TAU;
+    hz.max(ENGINE_MOTOR_HZ)
+}
+
 /// Evaluates every brain from its gathered inputs and sets its joints'
 /// motor targets. Runs after `gather_sensor_inputs`, every
 /// [`BRAIN_EVAL_INTERVAL`] steps of the generation clock.
 ///
 /// Position control: each output picks a target within its joint's range
-/// and avian's motor (a critically damped 5 Hz spring by default) servoes
-/// the joint there. Every driven joint's motor runs unless the joint is
-/// broken or its motor has no effort ([`DrivenJoint::powered`]): avian
+/// and avian's motor servoes the joint there: a critically damped spring,
+/// of a strength set by the robot's weight for hinges
+/// ([`MOTOR_STIFFNESS_PER_KG`]) and avian's own, 5 Hz, for sliders and for
+/// robots kept from before ([`MotorRule`]). Every driven joint's motor runs
+/// unless the joint is broken or its motor has no effort
+/// ([`DrivenJoint::powered`]): avian
 /// makes joints with their motors off, and a hinge without a blueprint
 /// limit used to stay that way, a "motor" that never moved. The motor's
 /// velocity target stays 0. Driving the velocity target instead, as the lab
@@ -329,6 +381,7 @@ pub fn drive_motors(
     mut brains: Query<&mut RobotBrain>,
     mut hinges: Query<&mut RevoluteJoint>,
     mut sliders: Query<&mut PrismaticJoint>,
+    parts: Query<(&Rotation, &ComputedAngularInertia)>,
     clock: Res<GenerationClock>,
 ) {
     if !clock.step().is_multiple_of(BRAIN_EVAL_INTERVAL) {
@@ -343,6 +396,7 @@ pub fn drive_motors(
             prismatic_joints,
             steering,
             rhythm_hz,
+            hinge_stiffness,
             ..
         } = &mut *brain;
         outputs.resize(controller.num_outputs(), 0.0);
@@ -372,6 +426,15 @@ pub fn drive_motors(
                 joint.motor.target_velocity = 0.0;
                 joint.motor.max_torque = driven.max_effort;
                 joint.motor.enabled = driven.powered();
+                if let Some(stiffness) = *hinge_stiffness
+                    && let (Ok(first), Ok(second)) =
+                        (parts.get(joint.body1), parts.get(joint.body2))
+                {
+                    joint.motor.motor_model = MotorModel::SpringDamper {
+                        frequency: motor_hz(stiffness, &joint, first, second),
+                        damping_ratio: 1.0,
+                    };
+                }
             }
         }
         let slider_outputs = outputs.iter().skip(hinge_joints.len());
@@ -389,6 +452,32 @@ pub fn drive_motors(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hinge between two parts of `inertia` (kg m^2) about every axis.
+    fn hz_between(inertia: f32, stiffness: f32) -> f32 {
+        let part = ComputedAngularInertia::new(Vec3::splat(inertia));
+        let turned = Rotation(Quat::from_rotation_x(0.7));
+        let joint =
+            RevoluteJoint::new(Entity::PLACEHOLDER, Entity::PLACEHOLDER).with_hinge_axis(Vec3::Z);
+        motor_hz(stiffness, &joint, (&turned, &part), (&turned, &part))
+    }
+
+    /// A motor sized by weight pulls alike on light parts and heavy ones:
+    /// the spring's strength, its frequency squared over the parts' summed
+    /// inverse inertia, is what the robot's weight asks for. Heavy parts
+    /// keep the engine's 5 Hz, which is stronger yet.
+    #[test]
+    fn a_hinge_pulls_as_the_robots_weight_asks() {
+        let stiffness = hinge_stiffness(MotorRule::Weight, 250.0).expect("sized by weight");
+        assert_eq!(stiffness, 1500.0);
+        for inertia in [0.1, 0.5, 2.0] {
+            let omega = hz_between(inertia, stiffness) * std::f32::consts::TAU;
+            let pull = omega * omega / (2.0 / inertia);
+            assert!((pull - stiffness).abs() < 1.0, "{inertia}: {pull}");
+        }
+        assert_eq!(hz_between(100.0, stiffness), ENGINE_MOTOR_HZ);
+        assert_eq!(hinge_stiffness(MotorRule::Parts, 250.0), None);
+    }
 
     #[test]
     fn the_steering_reflex_shortens_one_side() {

@@ -18,7 +18,7 @@
 //!   only rules use changes nothing: the L-system copied its value into them
 //!   when it read them).
 //! - `shape` lists the parts and joints of each plan after `--steps`
-//!   derivation steps [the lab's starting 5], where they sit when the robot
+//!   derivation steps [the lab's starting 7], where they sit when the robot
 //!   spawns; with `--hall PATH`, of each hall's best robot instead.
 //! - `mutate` mutates each plan's body `--samples` times [2000], as breeding
 //!   does, and counts what came of it: nothing, the same body from a changed
