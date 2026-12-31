@@ -71,7 +71,7 @@ use symbios_robot_lab::simulation::telemetry::GenerationSummary;
 
 const DEFAULT_GENERATIONS: usize = 20;
 const CSV_HEADER: &str = "generation,best_fitness,mean_fitness,pool_best_fitness,\
-max_displacement,exploded,distinct_bodies,oldest_body,seconds";
+max_displacement,exploded,distinct_bodies,oldest_body,distinct_builds,seconds";
 
 struct Options {
     generations: usize,
@@ -249,7 +249,7 @@ fn switch(flag: &str, value: &str) -> Result<bool, String> {
 
 fn row(summary: &GenerationSummary, seconds: f64) -> String {
     format!(
-        "{},{:.5},{:.5},{:.5},{:.3},{},{},{},{:.2}",
+        "{},{:.5},{:.5},{:.5},{:.3},{},{},{},{},{:.2}",
         summary.generation,
         summary.best_fitness,
         summary.mean_fitness,
@@ -258,6 +258,7 @@ fn row(summary: &GenerationSummary, seconds: f64) -> String {
         summary.exploded,
         summary.distinct_bodies,
         summary.oldest_body,
+        summary.distinct_builds,
         seconds
     )
 }

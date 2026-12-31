@@ -1,4 +1,4 @@
-use crate::core::descriptor::BodyTraits;
+use crate::core::descriptor::{BodyTraits, build_of};
 use crate::core::genome::AgentGenotype;
 use bevy::prelude::*;
 use symbios_robot::RobotBlueprint;
@@ -77,13 +77,15 @@ pub struct Agent {
 
 impl Agent {
     /// Fresh-individual constructor: zeroed metrics, no spawned entities,
-    /// optional cached blueprint (whose body traits it measures). Avoids 14
+    /// optional cached blueprint (whose build and body traits it measures).
+    /// Avoids 14
     /// boilerplate `: 0.0` lines at every call site that creates a new agent.
     pub fn fresh(
-        genotype: AgentGenotype,
+        mut genotype: AgentGenotype,
         num_motors: usize,
         cached_blueprint: Option<RobotBlueprint>,
     ) -> Self {
+        genotype.build = cached_blueprint.as_ref().map_or(0, build_of);
         Self {
             genotype,
             fitness: 0.0,

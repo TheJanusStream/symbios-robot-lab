@@ -64,7 +64,8 @@
 //! plans start on two hills. Which one is higher depends on the ground: on
 //! steps the insect, bred alone, walks 31 m where all four plans in one gene
 //! pool walk 10 m (16 seeds of 100 generations). In one pool the insect is
-//! gone by the second generation, because it needs longer to begin.
+//! gone by the second generation, because it needs longer to begin; with
+//! `GeneticAlgorithm::Species` every plan has a line of its own and the time.
 //!
 //! # How a plan is written
 //!

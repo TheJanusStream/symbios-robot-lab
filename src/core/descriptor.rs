@@ -1,18 +1,18 @@
-//! What quality-diversity search spreads robots over: four traits of a robot,
-//! two of how it walked and two of its body, and the pairs of them an archive
-//! can be laid out by ([`QdDescriptor`]).
+//! What quality-diversity search spreads robots over: five traits of a robot,
+//! two of how it walked and three of its body, and the pairs of them an
+//! archive can be laid out by ([`QdDescriptor`]).
 //!
-//! A phenotype's descriptor holds all four traits, so an archive can be laid
+//! A phenotype's descriptor holds all five traits, so an archive can be laid
 //! out again by another pair without evaluating anyone twice.
 
 use bevy::math::Isometry3d;
 use bevy::prelude::*;
 use bevy::shape::Bounded3d;
-use symbios_robot::{RobotBlueprint, SensorType};
+use symbios_robot::{ModuleId, RobotBlueprint, SensorType};
 
 /// Traits a phenotype's descriptor holds, each scaled to `[0, 1]`, in the
 /// order of the indices below.
-pub const NUM_TRAITS: usize = 4;
+pub const NUM_TRAITS: usize = 5;
 /// The share of the time the robot's feet were on the ground.
 pub const DUTY_FACTOR: usize = 0;
 /// How fast the brain moved the joints: the mean commanded joint speed,
@@ -22,13 +22,24 @@ pub const ACTION_INTENSITY: usize = 1;
 pub const FEET: usize = 2;
 /// The body's longest horizontal extent at rest, over [`LENGTH_SCALE`].
 pub const LENGTH: usize = 3;
+/// How many driven joints the body has, over [`JOINTS_SCALE`].
+pub const JOINTS: usize = 4;
 
 /// A body with this many feet or more sits at the top of the feet axis. Each
 /// count below it falls in its own column of the MAP-Elites grid.
 pub const FEET_SCALE: f32 = 12.0;
+/// A body with this many driven joints or more sits at the top of the joints
+/// axis. Each count below it falls in its own column of the MAP-Elites grid.
+pub const JOINTS_SCALE: f32 = 20.0;
 /// A body this long (m) or longer sits at the top of the length axis. The
 /// body plans start at 3.3 to 3.6 m and evolution lengthens them.
 pub const LENGTH_SCALE: f32 = 6.0;
+
+/// The joints trait of a body with this many driven joints, in the middle of
+/// its column.
+pub fn scaled_joints(joints: usize) -> f32 {
+    ((joints as f32 + 0.5) / JOINTS_SCALE).min(1.0)
+}
 
 /// Which two traits the quality-diversity algorithms spread robots over: the
 /// axes of the MAP-Elites grid and the CVT centroids, and the space novelty
@@ -38,7 +49,9 @@ pub enum QdDescriptor {
     /// How the robot walks: duty factor and action intensity.
     #[default]
     Gait,
-    /// What the robot is: feet and length.
+    /// What the robot is: driven joints and length. Joints, not feet: a knee
+    /// is a joint more on as many feet, and a map that counted feet kept no
+    /// place for it.
     Body,
     /// How many feet, and how much of the time they stand: feet and duty
     /// factor.
@@ -75,7 +88,7 @@ impl QdDescriptor {
     pub fn axes(self) -> [usize; 2] {
         match self {
             QdDescriptor::Gait => [DUTY_FACTOR, ACTION_INTENSITY],
-            QdDescriptor::Body => [FEET, LENGTH],
+            QdDescriptor::Body => [JOINTS, LENGTH],
             QdDescriptor::BodyAndGait => [FEET, DUTY_FACTOR],
         }
     }
@@ -86,6 +99,7 @@ impl QdDescriptor {
             DUTY_FACTOR => "duty factor",
             ACTION_INTENSITY => "action intensity",
             FEET => "feet",
+            JOINTS => "joints",
             _ => "length",
         })
     }
@@ -102,6 +116,26 @@ impl std::fmt::Display for QdDescriptor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.label())
     }
+}
+
+/// A body's build: a number two bodies share exactly when their parts hang
+/// from one another alike, whatever the parts' measures. A leg more or a knee
+/// more is another build; a longer leg is not. The same on every platform.
+pub fn build_of(blueprint: &RobotBlueprint) -> u64 {
+    let mut joints: Vec<(ModuleId, ModuleId)> = blueprint
+        .joints
+        .iter()
+        .map(|joint| (joint.parent_id, joint.child_id))
+        .collect();
+    joints.sort_unstable();
+    let text: String = joints
+        .iter()
+        .map(|(parent, child)| format!("{parent}>{child};"))
+        .collect();
+    // FNV-1a.
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// A body's traits, unscaled.
@@ -160,9 +194,9 @@ mod tests {
 
     #[test]
     fn each_space_projects_its_two_traits() {
-        let descriptor = [0.1, 0.2, 0.3, 0.4];
+        let descriptor = [0.1, 0.2, 0.3, 0.4, 0.5];
         assert_eq!(QdDescriptor::Gait.project(&descriptor), [0.1, 0.2]);
-        assert_eq!(QdDescriptor::Body.project(&descriptor), [0.3, 0.4]);
+        assert_eq!(QdDescriptor::Body.project(&descriptor), [0.5, 0.4]);
         assert_eq!(QdDescriptor::BodyAndGait.project(&descriptor), [0.3, 0.1]);
         // A descriptor without body traits reads them as 0.
         assert_eq!(QdDescriptor::Body.project(&[0.5, 0.5]), [0.0, 0.0]);
@@ -175,7 +209,7 @@ mod tests {
             assert!(space.axis_names().iter().all(|axis| !axis.is_empty()));
         }
         assert_eq!(QdDescriptor::from_cli_name("legs"), None);
-        assert_eq!(QdDescriptor::Body.axis_names(), ["feet", "length"]);
+        assert_eq!(QdDescriptor::Body.axis_names(), ["joints", "length"]);
     }
 
     #[test]
@@ -192,5 +226,7 @@ mod tests {
         let columns: Vec<usize> = (0..=12).map(column).collect();
         assert!(columns.windows(2).all(|w| w[0] < w[1]), "{columns:?}");
         assert_eq!(column(30), 19);
+        assert!((0..20).all(|n| (scaled_joints(n) * 20.0) as usize == n));
+        assert_eq!(scaled_joints(48), 1.0);
     }
 }

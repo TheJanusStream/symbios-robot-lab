@@ -4,8 +4,10 @@
 //! the showcase, where robots walk on their own, side by side in lanes.
 
 use crate::core::config::{BrainEncoding, LabConfig, Senses};
+use crate::core::descriptor::{BodyTraits, build_of};
 use crate::core::genome::{
-    AgentGenotype, MAX_LSYSTEM_ITERATIONS, MAX_RHYTHM_HZ, MAX_STEERING_GAIN, MIN_RHYTHM_HZ,
+    AgentGenotype, MAX_LINE_NAME, MAX_LSYSTEM_ITERATIONS, MAX_RHYTHM_HZ, MAX_STEERING_GAIN,
+    MIN_RHYTHM_HZ,
 };
 use crate::core::population::Population;
 use crate::core::share;
@@ -20,10 +22,15 @@ use bevy::prelude::*;
 use rand::SeedableRng;
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use symbios_genetics::Phenotype;
 
-/// Evaluated champions the hall keeps (imported robots come on top).
+/// The best evaluated champions the hall keeps, whatever their builds.
+/// Imported robots come on top.
 pub const HALL_SIZE: usize = 10;
+/// Further builds of body the hall keeps the best champion of, where none of
+/// that build is among the [`HALL_SIZE`] best: those are mostly one family.
+pub const HALL_BUILDS: usize = 10;
 /// Where a showcased robot walks (world x and z): in front of the spawn
 /// grid, clear of the population. Several walk in lanes centred on it.
 pub const SHOWCASE_SPOT: Vec2 = Vec2::new(0.0, -64.0);
@@ -125,6 +132,10 @@ impl Champion {
         if !finite {
             return Err("its brain holds a weight that is not a number".to_string());
         }
+        let line = &champion.genotype.line;
+        if line.chars().count() > MAX_LINE_NAME || line.chars().any(char::is_control) {
+            return Err("the name of its starting body is none".to_string());
+        }
         let Some(body) = derive_blueprint(&g.morphology, g.lsystem_seed, g.lsystem_iterations)
         else {
             return Err(format!(
@@ -137,6 +148,7 @@ impl Champion {
         compile_brain(g, &body.blueprint, Senses::NONE)
             .map_err(|err| format!("its brain does not compile: {err}"))?;
         champion.genotype.id = 0;
+        champion.genotype.build = build_of(&body.blueprint);
         if champion.scoring != SCORING {
             champion.fitness = None;
             champion.generation = None;
@@ -217,6 +229,27 @@ impl Champion {
     }
 }
 
+/// A body in a few words, for lists: the starting body it descends from,
+/// where that is known, its feet and its driven joints.
+pub fn body_in_words(genotype: &AgentGenotype) -> String {
+    let line = match genotype.line.as_str() {
+        "" => String::new(),
+        line => format!("{line}, "),
+    };
+    derive_blueprint(
+        &genotype.morphology,
+        genotype.lsystem_seed,
+        genotype.lsystem_iterations,
+    )
+    .map_or_else(
+        || format!("{line}no body"),
+        |body| {
+            let feet = BodyTraits::of(&body.blueprint).feet;
+            format!("{line}{feet} feet, {} joints", body.num_outputs)
+        },
+    )
+}
+
 /// The hall: evaluated champions best first, then imported robots.
 #[derive(Resource, Default)]
 pub struct HallOfFame {
@@ -245,13 +278,20 @@ impl HallOfFame {
         serde_json::to_string(&self.champions).expect("champions serialize")
     }
 
-    /// Offers a generation's best walking newcomer, on its one walk.
+    /// Offers a generation's best walking newcomer of each build of body, on
+    /// its one walk.
     pub fn offer_best(&mut self, generation: usize, evaluated: &[Phenotype<AgentGenotype>]) {
-        let best = evaluated
+        let mut best: BTreeMap<u64, &Phenotype<AgentGenotype>> = BTreeMap::new();
+        for walker in evaluated
             .iter()
             .filter(|p| p.fitness.is_finite() && p.fitness > 0.0)
-            .max_by(|a, b| a.fitness.total_cmp(&b.fitness));
-        if let Some(best) = best {
+        {
+            let first = best.entry(walker.genotype.build).or_insert(walker);
+            if walker.fitness >= first.fitness {
+                *first = walker;
+            }
+        }
+        for best in best.into_values() {
             self.offer(Champion {
                 genotype: best.genotype.clone(),
                 fitness: Some(best.fitness),
@@ -264,8 +304,9 @@ impl HallOfFame {
 
     /// Offers a scored robot. If the hall holds the same robot (by identity)
     /// it takes the new average, walk count and generation, and may fall
-    /// below the others; otherwise it enters if the hall has room or it
-    /// beats the weakest evaluated champion, who then leaves.
+    /// below the others; otherwise it enters if it ranks among the
+    /// [`HALL_SIZE`] best or leads its build (see [`HALL_BUILDS`]), and
+    /// whoever that pushes out leaves.
     pub fn offer(&mut self, champion: Champion) {
         let Some(fitness) = champion.fitness else {
             self.admit(champion);
@@ -281,13 +322,16 @@ impl HallOfFame {
             self.sort_and_trim();
             return;
         }
-        let scored: Vec<f32> = self.champions.iter().filter_map(|c| c.fitness).collect();
-        let weakest = scored.iter().copied().fold(f32::INFINITY, f32::min);
-        if scored.len() >= HALL_SIZE && fitness <= weakest {
-            return;
+        let place = self
+            .champions
+            .partition_point(|c| c.fitness.is_some_and(|held| held >= fitness));
+        self.champions.insert(place, champion);
+        if self.staying()[place] {
+            self.sort_and_trim();
+        } else {
+            // It leaves as it came: nothing changed.
+            self.champions.remove(place);
         }
-        self.champions.push(champion);
-        self.sort_and_trim();
     }
 
     /// Adds an imported (or restored) robot, unless the hall already holds
@@ -339,9 +383,32 @@ impl HallOfFame {
         }
     }
 
-    /// Evaluated champions best first, imported robots after; the weakest
-    /// evaluated champions leave beyond [`HALL_SIZE`]. Every change to the
-    /// champions ends here or in [`Self::remove`] and [`Self::clear`].
+    /// Which champions, sorted best first, have a place in the hall: the
+    /// [`HALL_SIZE`] best, the best of up to [`HALL_BUILDS`] other builds,
+    /// and every imported robot.
+    fn staying(&self) -> Vec<bool> {
+        let mut builds = BTreeSet::new();
+        let mut leaders = 0;
+        self.champions
+            .iter()
+            .enumerate()
+            .map(|(place, champion)| {
+                if champion.fitness.is_none() {
+                    return true;
+                }
+                let leads = builds.insert(champion.genotype.build);
+                if place < HALL_SIZE {
+                    return true;
+                }
+                leaders += usize::from(leads);
+                leads && leaders <= HALL_BUILDS
+            })
+            .collect()
+    }
+
+    /// Evaluated champions best first, imported robots after; those without
+    /// a place ([`Self::staying`]) leave. Every change to the champions ends
+    /// here or in [`Self::remove`] and [`Self::clear`].
     fn sort_and_trim(&mut self) {
         self.revision += 1;
         self.champions.sort_by(|a, b| match (a.fitness, b.fitness) {
@@ -350,14 +417,8 @@ impl HallOfFame {
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => std::cmp::Ordering::Equal,
         });
-        let scored = self
-            .champions
-            .iter()
-            .filter(|c| c.fitness.is_some())
-            .count();
-        if scored > HALL_SIZE {
-            self.champions.drain(HALL_SIZE..scored);
-        }
+        let mut staying = self.staying().into_iter();
+        self.champions.retain(|_| staying.next().unwrap_or(true));
     }
 }
 
@@ -576,6 +637,46 @@ mod tests {
         // not displace anyone.
         hall.offer_best(15, &[phenotype(0.2, 3)]);
         assert!((hall.champions()[HALL_SIZE - 1].fitness.unwrap() - 0.6).abs() < 1e-5);
+    }
+
+    /// Beside the best robots, all of one build here, the hall keeps the best
+    /// of each other build, and a robot it has no place for changes nothing.
+    #[test]
+    fn the_hall_keeps_the_best_of_other_builds() {
+        let mut hall = HallOfFame::default();
+        let of_build = |fitness: f32, build: u64| {
+            let mut robot = phenotype(fitness, build);
+            robot.genotype.build = build;
+            robot
+        };
+        for generation in 0..HALL_SIZE + 5 {
+            let better = 0.01 * generation as f32;
+            hall.offer_best(
+                generation,
+                &[
+                    of_build(5.0 + better, 1),
+                    of_build(2.0 + better, 2),
+                    of_build(1.0 - better, 3),
+                ],
+            );
+        }
+        let places: Vec<(u64, f32)> = hall
+            .champions()
+            .iter()
+            .map(|c| (c.genotype.build, c.fitness.unwrap()))
+            .collect();
+        assert_eq!(places.len(), HALL_SIZE + 2, "{places:?}");
+        assert!(places[..HALL_SIZE].iter().all(|&(build, _)| build == 1));
+        let last = 0.01 * (HALL_SIZE + 4) as f32;
+        assert_eq!(places[HALL_SIZE..], [(2, 2.0 + last), (3, 1.0)]);
+
+        let revision = hall.revision();
+        hall.offer_best(90, &[of_build(4.0, 1), of_build(1.5, 2)]);
+        assert_eq!(hall.revision(), revision, "a robot without a place");
+        for build in 4..40 {
+            hall.offer_best(91, &[of_build(0.01 * build as f32, build)]);
+        }
+        assert_eq!(hall.champions().len(), HALL_SIZE + HALL_BUILDS);
     }
 
     /// A champion that walks again takes its new average in place, and can
@@ -839,6 +940,15 @@ mod tests {
         assert!(rejected(&|g| g.rhythm_hz = 100.0));
         assert!(rejected(&|g| g.steering_gain = 3.0));
         assert!(!rejected(&|g| g.steering_gain = -1.5));
+        // The starting body's name comes back, unless it is not a name.
+        let mut insect = champion.genotype.clone();
+        insect.line = "Insect".to_string();
+        let back = Champion::from_json(&serde_json::to_string(&insect).unwrap()).unwrap();
+        assert_eq!(back.genotype.line, "Insect");
+        assert!(body_in_words(&back.genotype).starts_with("Insect, 6 feet, "));
+        assert!(body_in_words(&champion.genotype).starts_with("6 feet, "));
+        assert!(rejected(&|g| g.line = "x".repeat(MAX_LINE_NAME + 1)));
+        assert!(rejected(&|g| g.line = "two\nlines".to_string()));
         // JSON numbers past f32's range read as infinity.
         let mut value = serde_json::to_value(&champion.genotype).unwrap();
         value["steering_gain"] = serde_json::json!(1e39);

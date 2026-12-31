@@ -2,10 +2,10 @@
 //! fresh agents from the preset pool, and starting a new run.
 
 use crate::core::config::{BrainEncoding, LabConfig, Senses};
-use crate::core::genome::{AgentGenotype, INITIAL_LSYSTEM_ITERATIONS};
+use crate::core::genome::{AgentGenotype, INITIAL_LSYSTEM_ITERATIONS, MAX_LINE_NAME};
 use crate::core::morphology_pool::RuntimeMorphologyPool;
 use crate::core::population::{Agent, Population, RobotIds};
-use crate::core::presets::MORPHOLOGY_POOL;
+use crate::core::presets::{MORPHOLOGY_POOL, PLAN_NAMES};
 use crate::simulation::clock::GenerationClock;
 use crate::simulation::generation::{arrivals, derive_offspring};
 use crate::simulation::hall_of_fame::Immigrants;
@@ -18,6 +18,7 @@ use crate::simulation::telemetry::Telemetry;
 use avian3d::prelude::MassPropertiesBundle;
 use bevy::prelude::*;
 use rand::Rng;
+use std::path::Path;
 use symbios::System;
 use symbios_neat::{Activation, NeatConfig, NeatGenome};
 use symbios_robot::{JointType, RobotBlueprint, RobotConfig, RobotInterpreter, ShapePrimitive};
@@ -119,25 +120,45 @@ pub fn brain_config(num_inputs: usize, num_outputs: usize) -> NeatConfig {
     }
 }
 
+/// A body plan to start a robot from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartingBody<'a> {
+    /// The line its descendants are of ([`AgentGenotype::line`]).
+    pub name: &'a str,
+    pub source: &'a str,
+}
+
 /// A morphology drawn uniformly from the presets and the runtime pool, or
 /// from the runtime pool alone where it stands in for the presets, or the
 /// one preset `plan` names.
-pub fn pick_morphology(
-    runtime_pool: &RuntimeMorphologyPool,
+pub fn pick_morphology<'a>(
+    runtime_pool: &'a RuntimeMorphologyPool,
     plan: Option<usize>,
     rng: &mut impl Rng,
-) -> String {
+) -> StartingBody<'a> {
     let runtime = runtime_pool.sources();
+    let loaded = |pick: usize| {
+        let (path, source) = &runtime[pick];
+        let file = Path::new(path).file_stem().and_then(|name| name.to_str());
+        StartingBody {
+            name: file.unwrap_or(path),
+            source,
+        }
+    };
+    let own = |pick: usize| StartingBody {
+        name: PLAN_NAMES[pick],
+        source: MORPHOLOGY_POOL[pick],
+    };
     if runtime_pool.stands_alone() {
-        return runtime[rng.random_range(0..runtime.len())].1.clone();
+        return loaded(rng.random_range(0..runtime.len()));
     }
-    if let Some(source) = plan.and_then(|plan| MORPHOLOGY_POOL.get(plan)) {
-        return (*source).to_string();
+    if let Some(plan) = plan.filter(|&plan| plan < MORPHOLOGY_POOL.len()) {
+        return own(plan);
     }
     let pick = rng.random_range(0..MORPHOLOGY_POOL.len() + runtime.len());
-    match MORPHOLOGY_POOL.get(pick) {
-        Some(source) => (*source).to_string(),
-        None => runtime[pick - MORPHOLOGY_POOL.len()].1.clone(),
+    match pick.checked_sub(MORPHOLOGY_POOL.len()) {
+        None => own(pick),
+        Some(pick) => loaded(pick),
     }
 }
 
@@ -192,8 +213,11 @@ pub fn fresh_agent_from_pool(
     rng: &mut impl Rng,
 ) -> Option<Agent> {
     (0..FRESH_ATTEMPTS).find_map(|_| {
-        let morphology = pick_morphology(runtime_pool, plan, rng);
-        fresh_agent(&morphology, encoding, senses, rng)
+        let body = pick_morphology(runtime_pool, plan, rng);
+        let mut agent = fresh_agent(body.source, encoding, senses, rng)?;
+        let name = body.name.chars().filter(|c| !c.is_control());
+        agent.genotype.line = name.take(MAX_LINE_NAME).collect();
+        Some(agent)
     })
 }
 
@@ -298,21 +322,24 @@ mod tests {
         let mut pool = RuntimeMorphologyPool::default();
         pool.upsert("crawler.lsys".into(), fixtures::CRAWLER.into());
         let mut rng = Pcg64::seed_from_u64(9);
-        let joined: Vec<String> = (0..64)
+        let crawler = StartingBody {
+            name: "crawler",
+            source: fixtures::CRAWLER,
+        };
+        let joined: Vec<StartingBody> = (0..64)
             .map(|_| pick_morphology(&pool, None, &mut rng))
             .collect();
-        assert!(joined.iter().any(|plan| plan == fixtures::CRAWLER));
-        assert!(joined.iter().any(|plan| plan != fixtures::CRAWLER));
+        assert!(joined.contains(&crawler));
+        for (&name, &source) in PLAN_NAMES.iter().zip(MORPHOLOGY_POOL) {
+            assert!(joined.contains(&StartingBody { name, source }), "{name}");
+        }
         // One plan asked for is all that is drawn, unless the pool stands
         // alone.
         let insect = plan_named("insect").expect("a plan");
-        assert!(
-            (0..64)
-                .all(|_| pick_morphology(&pool, Some(insect), &mut rng) == MORPHOLOGY_POOL[insect])
-        );
+        assert!((0..64).all(|_| pick_morphology(&pool, Some(insect), &mut rng).name == "Insect"));
         pool.stand_alone(true);
         for plan in [None, Some(insect)] {
-            assert!((0..64).all(|_| pick_morphology(&pool, plan, &mut rng) == fixtures::CRAWLER));
+            assert!((0..64).all(|_| pick_morphology(&pool, plan, &mut rng) == crawler));
         }
     }
 

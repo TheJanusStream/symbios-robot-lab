@@ -2,7 +2,9 @@
 //! pool, breed the next generation and replace the robots.
 
 use crate::core::config::{BrainEncoding, LabConfig, Senses};
-use crate::core::descriptor::{ACTION_INTENSITY, DUTY_FACTOR, FEET, LENGTH, NUM_TRAITS};
+use crate::core::descriptor::{
+    ACTION_INTENSITY, DUTY_FACTOR, FEET, JOINTS, LENGTH, NUM_TRAITS, scaled_joints,
+};
 use crate::core::genome::AgentGenotype;
 use crate::core::morphology_pool::RuntimeMorphologyPool;
 use crate::core::population::{Agent, Population, RobotIds};
@@ -27,7 +29,7 @@ pub const MIN_MOTORS: usize = 4;
 const FRESH_SHARE: usize = 10;
 
 /// The phenotype an agent's evaluation produced, its descriptor holding all
-/// four traits (see [`crate::core::descriptor`]). Exploded, under-motored and
+/// traits (see [`crate::core::descriptor`]). Exploded, under-motored and
 /// non-progressing agents fail: they get `f32::MIN` fitness and objectives,
 /// so any viable agent dominates them, and the quality-diversity archives
 /// leave them out.
@@ -42,6 +44,7 @@ pub fn phenotype_of(agent: &Agent) -> Phenotype<AgentGenotype> {
         if let Some(body) = agent.body_traits {
             [descriptor[FEET], descriptor[LENGTH]] = body.scaled();
         }
+        descriptor[JOINTS] = scaled_joints(agent.num_motors);
         (fitness, objectives)
     } else {
         (f32::MIN, vec![f32::MIN; NUM_OBJECTIVES])
@@ -118,6 +121,7 @@ pub fn end_generation(
         pool_best_fitness: parent_pool.best_fitness(),
         pool_size: parent_pool.len(),
         distinct_bodies: parent_pool.distinct_bodies(),
+        distinct_builds: parent_pool.distinct_builds(),
         oldest_body: parent_pool.oldest_body(),
         ..summary
     };
@@ -191,6 +195,7 @@ fn summarize(
         evaluated: agents.len(),
         pool_size: 0,
         distinct_bodies: 0,
+        distinct_builds: 0,
         oldest_body: 0,
     }
 }

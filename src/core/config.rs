@@ -10,6 +10,10 @@ pub enum GeneticAlgorithm {
     /// Multi-objective: Pareto non-dominated sort + crowding distance.
     #[default]
     Nsga2,
+    /// NSGA-II with every starting body a species of its own: its descendants
+    /// keep an equal share of the parents and breed among themselves, so a
+    /// body that needs longer to learn to walk has the time.
+    Species,
     /// Quality-diversity: regular grid archive indexed by behavioural descriptor.
     MapElites,
     /// Quality-diversity: Voronoi (CVT) archive over centroids generated via Lloyd's
@@ -25,9 +29,10 @@ pub enum GeneticAlgorithm {
 }
 
 impl GeneticAlgorithm {
-    pub const ALL: [GeneticAlgorithm; 6] = [
+    pub const ALL: [GeneticAlgorithm; 7] = [
         GeneticAlgorithm::SimpleGA,
         GeneticAlgorithm::Nsga2,
+        GeneticAlgorithm::Species,
         GeneticAlgorithm::MapElites,
         GeneticAlgorithm::CvtMapElites,
         GeneticAlgorithm::NoveltySearch,
@@ -38,6 +43,7 @@ impl GeneticAlgorithm {
         match self {
             GeneticAlgorithm::SimpleGA => "SimpleGA",
             GeneticAlgorithm::Nsga2 => "NSGA-II",
+            GeneticAlgorithm::Species => "Species (a line per body)",
             GeneticAlgorithm::MapElites => "MAP-Elites (grid)",
             GeneticAlgorithm::CvtMapElites => "CVT-MAP-Elites",
             GeneticAlgorithm::NoveltySearch => "Novelty Search",
@@ -46,11 +52,12 @@ impl GeneticAlgorithm {
     }
 
     /// Parses the short names the headless CLI accepts (`simple`, `nsga2`,
-    /// `map-elites`, `cvt`, `novelty`, `dns`).
+    /// `species`, `map-elites`, `cvt`, `novelty`, `dns`).
     pub fn from_cli_name(name: &str) -> Option<Self> {
         match name {
             "simple" => Some(GeneticAlgorithm::SimpleGA),
             "nsga2" => Some(GeneticAlgorithm::Nsga2),
+            "species" => Some(GeneticAlgorithm::Species),
             "map-elites" => Some(GeneticAlgorithm::MapElites),
             "cvt" => Some(GeneticAlgorithm::CvtMapElites),
             "novelty" => Some(GeneticAlgorithm::NoveltySearch),
@@ -62,7 +69,10 @@ impl GeneticAlgorithm {
     /// Whether the algorithm spreads robots over a descriptor space
     /// ([`LabConfig::descriptor`]).
     pub fn uses_descriptor(self) -> bool {
-        !matches!(self, GeneticAlgorithm::SimpleGA | GeneticAlgorithm::Nsga2)
+        !matches!(
+            self,
+            GeneticAlgorithm::SimpleGA | GeneticAlgorithm::Nsga2 | GeneticAlgorithm::Species
+        )
     }
 }
 
@@ -268,7 +278,8 @@ pub struct LabConfig {
     /// `None` for all of them and any loaded ones. Evolution climbs the hill
     /// it starts on, and among several plans the one that learns to walk
     /// first takes over the gene pool, so a plan that needs longer (the
-    /// insect) is best bred from the start of a run on its own.
+    /// insect) is best bred from the start of a run on its own, or in a line
+    /// of its own ([`GeneticAlgorithm::Species`]).
     pub plan: Option<usize>,
     pub mutation_rate: f32,
     /// Each child varies either its body (crossed and mutated, keeping the
@@ -290,7 +301,7 @@ pub struct LabConfig {
     /// far longer runs.
     pub protect_new_bodies: bool,
     /// The share of the population kept as parents by the algorithms with a
-    /// parent pool of fixed size (NSGA-II, SimpleGA, Dominated Novelty
+    /// parent pool of fixed size (NSGA-II, Species, SimpleGA, Dominated Novelty
     /// Search): 1.0 keeps as many parents as robots per generation. Fewer
     /// parents breed from the best more often; more keep more kinds of body.
     /// Half (the default) measured best with NSGA-II over 32 seeds, judged by
@@ -437,7 +448,15 @@ mod tests {
 
     #[test]
     fn every_algorithm_has_a_cli_name() {
-        let names = ["simple", "nsga2", "map-elites", "cvt", "novelty", "dns"];
+        let names = [
+            "simple",
+            "nsga2",
+            "species",
+            "map-elites",
+            "cvt",
+            "novelty",
+            "dns",
+        ];
         for (name, algorithm) in names.iter().zip(GeneticAlgorithm::ALL) {
             assert_eq!(GeneticAlgorithm::from_cli_name(name), Some(algorithm));
         }

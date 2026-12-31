@@ -226,6 +226,12 @@ pub fn render_robot_inspector(
                         ui.end_row();
                     }
                     if let Some(genotype) = genotype {
+                        if !genotype.line.is_empty() {
+                            ui.label("Descends from:")
+                                .on_hover_text("The starting body its line began with");
+                            ui.label(&genotype.line);
+                            ui.end_row();
+                        }
                         ui.label("Body age:").on_hover_text(
                             "Generations this body has been in the gene pool; protecting new \
                              bodies favours young ones",

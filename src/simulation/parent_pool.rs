@@ -1,5 +1,5 @@
 //! The parent pool: evaluated individuals kept between generations, and the
-//! six ways the lab selects parents from it.
+//! seven ways the lab selects parents from it.
 
 use crate::core::config::{GeneticAlgorithm, LabConfig};
 use crate::core::descriptor::QdDescriptor;
@@ -34,6 +34,8 @@ const NOVELTY_ARCHIVE_RATE: f64 = 0.05;
 /// Fitter neighbours a robot's dominated novelty is measured to, the
 /// authors' setting.
 const DNS_K: usize = 3;
+/// Species: the share of children whose second parent may be of any line.
+const MIXED_CHILDREN: f64 = 0.1;
 /// Tournament size for SimpleGA and novelty selection.
 const TOURNAMENT_SIZE: usize = 3;
 
@@ -43,6 +45,9 @@ const TOURNAMENT_SIZE: usize = 3;
 ///   - **NSGA-II**: non-dominated sort + crowding distance, binary tournament;
 ///     protecting new bodies adds a third objective, youth (minus the body's
 ///     age), as in Cheney et al. 2018
+///   - **Species**: NSGA-II within every line, the descendants of one starting
+///     body ([`AgentGenotype::line`]); each line keeps an equal share of the
+///     pool, and most children have two parents of one line
 ///   - **SimpleGA**: sort by scalar fitness, tournament(3) with elitism
 ///   - **MAP-Elites (grid)**: regular grid archive, random parent selection
 ///   - **CVT-MAP-Elites**: Voronoi archive over Lloyd-generated centroids
@@ -102,6 +107,16 @@ impl ParentPool {
                 let g = &p.genotype;
                 (g.morphology.as_str(), g.lsystem_seed, g.lsystem_iterations)
             })
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// Different builds of body in the pool
+    /// ([`crate::core::descriptor::build_of`]).
+    pub fn distinct_builds(&self) -> usize {
+        self.pool
+            .iter()
+            .map(|p| p.genotype.build)
             .collect::<BTreeSet<_>>()
             .len()
     }
@@ -367,6 +382,7 @@ impl ParentPool {
             GeneticAlgorithm::Nsga2 => {
                 self.update_nsga2(evaluated, cap, config.protects_new_bodies())
             }
+            GeneticAlgorithm::Species => self.update_species(evaluated, cap),
             GeneticAlgorithm::SimpleGA => self.update_simple(evaluated, cap),
             GeneticAlgorithm::MapElites => self.update_map_elites(evaluated, space),
             GeneticAlgorithm::CvtMapElites => self.update_cvt_map_elites(evaluated, space),
@@ -386,15 +402,21 @@ impl ParentPool {
     /// (the fitter parent first, as NEAT crossover expects): half the
     /// children vary only the body and half only the brain (see
     /// [`LabConfig::varies_body_or_brain`]), or body and brain are crossed
-    /// and mutated together. `None` when the pool holds fewer than two
-    /// individuals.
+    /// and mutated together. With species, a child is of the line its first
+    /// parent is drawn from, whichever parent walks further. `None` when the
+    /// pool holds fewer than two individuals.
     pub fn breed(&self, config: &LabConfig, rng: &mut impl Rng) -> Option<AgentGenotype> {
         if self.pool.len() < 2 {
             return None;
         }
         let algorithm = config.algorithm;
-        let (a, b) = (self.select(algorithm, rng), self.select(algorithm, rng));
-        let (fitter, weaker) = if self.pool[a].fitness >= self.pool[b].fitness {
+        let (a, b) = match algorithm {
+            GeneticAlgorithm::Species => self.select_in_a_line(rng),
+            _ => (self.select(algorithm, rng), self.select(algorithm, rng)),
+        };
+        let of_two_lines = algorithm == GeneticAlgorithm::Species
+            && self.pool[a].genotype.line != self.pool[b].genotype.line;
+        let (fitter, weaker) = if of_two_lines || self.pool[a].fitness >= self.pool[b].fitness {
             (a, b)
         } else {
             (b, a)
@@ -416,7 +438,9 @@ impl ParentPool {
 
     fn select(&self, algorithm: GeneticAlgorithm, rng: &mut impl Rng) -> usize {
         match algorithm {
-            GeneticAlgorithm::Nsga2 => self.binary_tournament_nsga2(rng),
+            GeneticAlgorithm::Nsga2 | GeneticAlgorithm::Species => {
+                self.binary_tournament_nsga2(rng)
+            }
             GeneticAlgorithm::SimpleGA => self.tournament_simple(rng),
             GeneticAlgorithm::MapElites => self.select_from_archive(rng),
             GeneticAlgorithm::CvtMapElites => self.select_from_cvt(rng),
@@ -431,8 +455,10 @@ impl ParentPool {
     /// broken by larger crowding distance.
     fn binary_tournament_nsga2(&self, rng: &mut impl Rng) -> usize {
         let n = self.pool.len();
-        let i = rng.random_range(0..n);
-        let j = rng.random_range(0..n);
+        self.better_nsga2(rng.random_range(0..n), rng.random_range(0..n))
+    }
+
+    fn better_nsga2(&self, i: usize, j: usize) -> usize {
         match self.ranks[i].cmp(&self.ranks[j]) {
             std::cmp::Ordering::Less => i,
             std::cmp::Ordering::Greater => j,
@@ -491,6 +517,78 @@ impl ParentPool {
             .into_iter()
             .map(|w| combined[w.index].clone())
             .collect();
+    }
+
+    // ── Species ──────────────────────────────────────────────────────
+
+    /// Two parents, the first of a line drawn evenly from those in the pool,
+    /// the second of the same one but for [`MIXED_CHILDREN`], each the better
+    /// of two.
+    fn select_in_a_line(&self, rng: &mut impl Rng) -> (usize, usize) {
+        let mut lines: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (place, member) in self.pool.iter().enumerate() {
+            lines.entry(&member.genotype.line).or_default().push(place);
+        }
+        let drawn = rng.random_range(0..lines.len());
+        let kin: Vec<usize> = lines.into_values().nth(drawn).unwrap_or_default();
+        let first = self.better_of(&kin, rng);
+        let second = if rng.random_bool(MIXED_CHILDREN) {
+            self.binary_tournament_nsga2(rng)
+        } else {
+            self.better_of(&kin, rng)
+        };
+        (first, second)
+    }
+
+    /// The better of two members drawn from `kin`.
+    fn better_of(&self, kin: &[usize], rng: &mut impl Rng) -> usize {
+        let first = kin[rng.random_range(0..kin.len())];
+        let second = kin[rng.random_range(0..kin.len())];
+        self.better_nsga2(first, second)
+    }
+
+    /// NSGA-II line by line: the evaluated individuals and the pool of each
+    /// line are sorted among themselves, and each line keeps its best on an
+    /// equal share of `cap` places ([`shares`]), however much further another
+    /// line walks. Failed robots come last in their line.
+    fn update_species(&mut self, evaluated: Vec<Phenotype<AgentGenotype>>, cap: usize) {
+        let mut lines: BTreeMap<String, Vec<Phenotype<AgentGenotype>>> = BTreeMap::new();
+        for mut pheno in std::mem::take(&mut self.pool).into_iter().chain(evaluated) {
+            score_youth(&mut pheno, false);
+            let line = pheno.genotype.line.clone();
+            lines.entry(line).or_default().push(pheno);
+        }
+        let sizes: Vec<(usize, f32)> = lines
+            .values()
+            .map(|kin| {
+                let best = kin.iter().map(|p| p.fitness).fold(f32::MIN, f32::max);
+                (kin.len(), best)
+            })
+            .collect();
+        self.ranks.clear();
+        self.crowding.clear();
+        for (kin, share) in lines.into_values().zip(shares(cap, &sizes)) {
+            let mut order: Vec<SortWrapper> = Vec::with_capacity(kin.len());
+            let fronts = Nsga2::<AgentGenotype>::fast_non_dominated_sort(&kin);
+            for (rank, indices) in fronts.iter().enumerate() {
+                let mut front: Vec<SortWrapper> = indices
+                    .iter()
+                    .map(|&index| SortWrapper {
+                        index,
+                        rank,
+                        distance: 0.0,
+                    })
+                    .collect();
+                Nsga2::<AgentGenotype>::calculate_crowding_distance(&mut front, &kin);
+                front.sort_by(|a, b| b.distance.total_cmp(&a.distance));
+                order.extend(front);
+            }
+            for robot in order.iter().take(share) {
+                self.ranks.push(robot.rank);
+                self.crowding.push(robot.distance);
+                self.pool.push(kin[robot.index].clone());
+            }
+        }
     }
 
     // ── SimpleGA ─────────────────────────────────────────────────────
@@ -855,6 +953,28 @@ pub fn fronts<const D: usize>(points: &[[f32; D]]) -> Vec<usize> {
     front_of
 }
 
+/// How many of `cap` places each line gets, for lines of (robots, best
+/// fitness): as many as any other, and what a small line cannot fill goes to
+/// the others. Places that do not divide evenly go to the best lines.
+fn shares(cap: usize, lines: &[(usize, f32)]) -> Vec<usize> {
+    let mut best_first: Vec<usize> = (0..lines.len()).collect();
+    best_first.sort_by(|&a, &b| lines[b].1.total_cmp(&lines[a].1));
+    let mut shares = vec![0; lines.len()];
+    let mut left = cap;
+    loop {
+        best_first.retain(|&line| shares[line] < lines[line].0);
+        if left == 0 || best_first.is_empty() {
+            return shares;
+        }
+        let (each, over) = (left / best_first.len(), left % best_first.len());
+        for (nth, &line) in best_first.iter().enumerate() {
+            let more = (each + usize::from(nth < over)).min(lines[line].0 - shares[line]);
+            shares[line] += more;
+            left -= more;
+        }
+    }
+}
+
 /// Whether a phenotype is a robot that walked: failed robots score `f32::MIN`
 /// (see [`crate::simulation::generation::phenotype_of`]), and a NaN would
 /// poison every distance and comparison it entered.
@@ -884,7 +1004,7 @@ fn score_youth(pheno: &mut Phenotype<AgentGenotype>, protect_new_bodies: bool) {
 mod tests {
     use super::*;
     use crate::core::config::BrainEncoding;
-    use crate::core::descriptor::NUM_TRAITS;
+    use crate::core::descriptor::{JOINTS, LENGTH, NUM_TRAITS};
     use rand::SeedableRng;
     use rand_pcg::Pcg64;
     use symbios_neat::NeatConfig;
@@ -1153,6 +1273,114 @@ mod tests {
         assert!(pool.breed(&config, &mut rng).is_some());
     }
 
+    /// `count` walkers of one line, their fitness a hair apart below
+    /// `fitness`.
+    fn kin(
+        line: &str,
+        fitness: f32,
+        count: usize,
+        rng: &mut Pcg64,
+    ) -> Vec<Phenotype<AgentGenotype>> {
+        (0..count)
+            .map(|i| {
+                let mut walker = phenotype(fitness - 0.001 * i as f32, [0.5, 0.5], rng);
+                walker.genotype.line = line.to_string();
+                walker
+            })
+            .collect()
+    }
+
+    fn lines_held(pool: &ParentPool) -> BTreeMap<&str, usize> {
+        let mut held = BTreeMap::new();
+        for member in &pool.pool {
+            *held.entry(member.genotype.line.as_str()).or_default() += 1;
+        }
+        held
+    }
+
+    /// A line that walks far better than the others fills NSGA-II's pool and
+    /// only its share of the species'; of each line the best stay.
+    #[test]
+    fn every_line_keeps_its_share_of_a_species_pool() {
+        let mut rng = Pcg64::seed_from_u64(31);
+        let batch: Vec<_> = [("fast", 10.0), ("slow", 0.1), ("still", 0.0)]
+            .into_iter()
+            .flat_map(|(line, fitness)| kin(line, fitness, 24, &mut rng))
+            .collect();
+        let merged = |algorithm, rng: &mut Pcg64| {
+            let mut pool = ParentPool::default();
+            pool.merge(&config(algorithm, 24), batch.clone(), rng);
+            pool
+        };
+        let one = merged(GeneticAlgorithm::Nsga2, &mut rng);
+        assert_eq!(lines_held(&one), BTreeMap::from([("fast", 24)]));
+        let mut many = merged(GeneticAlgorithm::Species, &mut rng);
+        let even = BTreeMap::from([("fast", 8), ("slow", 8), ("still", 8)]);
+        assert_eq!(lines_held(&many), even);
+        assert_eq!(many.best_fitness(), 10.0);
+        // And so it stays, whatever the best line brings.
+        for _ in 0..5 {
+            let batch = kin("fast", 20.0, 24, &mut rng);
+            many.merge(&config(GeneticAlgorithm::Species, 24), batch, &mut rng);
+        }
+        assert_eq!(lines_held(&many), even);
+        assert_eq!(many.best_fitness(), 20.0);
+    }
+
+    /// Places are shared evenly; what a small line leaves goes to the
+    /// others, and what does not divide to the best.
+    #[test]
+    fn shares_fill_the_pool() {
+        assert_eq!(shares(32, &[(64, 1.0); 4]), [8; 4]);
+        assert_eq!(shares(32, &[(64, 1.0), (1, 5.0), (64, 2.0)]), [15, 1, 16]);
+        assert_eq!(shares(2, &[(9, 1.0), (9, 3.0), (9, 2.0)]), [0, 1, 1]);
+        assert_eq!(shares(9, &[(2, 1.0), (3, 1.0)]), [2, 3]);
+        assert_eq!(shares(9, &[]), [0_usize; 0]);
+    }
+
+    /// Lines breed alike, however unlike they walk, and nearly always among
+    /// themselves; the child of two lines is of the first.
+    #[test]
+    fn lines_breed_alike_and_mostly_among_themselves() {
+        let mut rng = Pcg64::seed_from_u64(33);
+        let config = config(GeneticAlgorithm::Species, 16);
+        let mut pool = ParentPool::default();
+        let mut batch = kin("fast", 10.0, 16, &mut rng);
+        batch.extend(kin("slow", 0.1, 16, &mut rng));
+        pool.merge(&config, batch, &mut rng);
+        let (mut slow, mut mixed) = (0, 0);
+        for _ in 0..1000 {
+            let (a, b) = pool.select_in_a_line(&mut rng);
+            let [a, b] = [a, b].map(|place| pool.pool[place].genotype.line.as_str());
+            slow += usize::from(a == "slow");
+            mixed += usize::from(a != b);
+        }
+        assert!((400..600).contains(&slow), "{slow} of 1000");
+        assert!((20..90).contains(&mixed), "{mixed} of 1000");
+        let slow = (0..200)
+            .filter_map(|_| pool.breed(&config, &mut rng))
+            .filter(|child| child.line == "slow")
+            .count();
+        assert!((60..140).contains(&slow), "{slow} of 200 children");
+    }
+
+    /// Failed robots stay only where a line has no others.
+    #[test]
+    fn a_species_pool_fills_whoever_there_is() {
+        let mut rng = Pcg64::seed_from_u64(32);
+        let config = config(GeneticAlgorithm::Species, 16);
+        let mut pool = ParentPool::default();
+        pool.merge(&config, kin("a", 1.0, 12, &mut rng), &mut rng);
+        assert_eq!(pool.len(), 12);
+        let mut fallen = failed(&mut rng);
+        fallen.genotype.line = "a".to_string();
+        pool.merge(&config, vec![fallen.clone(), fallen], &mut rng);
+        assert_eq!(pool.len(), 14);
+        pool.merge(&config, kin("a", 2.0, 12, &mut rng), &mut rng);
+        assert_eq!(pool.len(), 16);
+        assert!(pool.pool.iter().all(is_viable));
+    }
+
     #[test]
     fn novelty_archives_are_reproducible_from_the_seed() {
         let run = |seed: u64| {
@@ -1203,10 +1431,10 @@ mod tests {
         let mut pool = ParentPool::default();
         let batch: Vec<_> = (0..4)
             .map(|i| {
-                // Four gaits, but two bodies: feet 0.25 or 0.5, one length.
+                // Four gaits, but two bodies: joints 0.25 or 0.5, one length.
                 let mut p = phenotype(0.1 * (i + 1) as f32, [0.2 * i as f32, 0.5], &mut rng);
-                p.descriptor[2] = if i < 2 { 0.25 } else { 0.5 };
-                p.descriptor[3] = 0.4;
+                p.descriptor[JOINTS] = if i < 2 { 0.25 } else { 0.5 };
+                p.descriptor[LENGTH] = 0.4;
                 p
             })
             .collect();

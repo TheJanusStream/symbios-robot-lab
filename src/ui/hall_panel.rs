@@ -9,7 +9,7 @@ use avian3d::prelude::Position;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use symbios_robot_lab::simulation::hall_of_fame::{
-    Champion, Entrant, HallOfFame, Immigrants, Lane, Showcase, ShowcaseRequest,
+    Champion, Entrant, HallOfFame, Immigrants, Lane, Showcase, ShowcaseRequest, body_in_words,
 };
 use symbios_robot_lab::simulation::lineage::{Lineage, RACE_LANES};
 use symbios_robot_lab::simulation::spawn::{SHOWCASE_INDEX, showcase_index};
@@ -41,25 +41,34 @@ pub fn render_hall_of_fame(
     showcases: Query<(), With<Showcase>>,
     lanes: Query<(&Lane, &Position)>,
     mut import: Local<ImportBox>,
+    mut bodies: Local<(u64, Vec<String>)>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    if bodies.0 != hall.revision() {
+        let words = hall.champions().iter().map(|c| body_in_words(&c.genotype));
+        *bodies = (hall.revision(), words.collect());
+    }
     egui::Window::new("Hall of fame")
         .default_open(false)
         .default_pos([1240.0, 20.0])
         .show(ctx, |ui| {
             if hall.champions().is_empty() {
-                ui.label("The best robots of the generations land here.");
+                ui.label(
+                    "The ten best robots of the generations land here, and below them the best \
+                     of each other build of body.",
+                );
             }
             let mut action = None;
             egui::Grid::new("hall_grid")
-                .num_columns(5)
+                .num_columns(6)
                 .spacing([6.0, 3.0])
                 .striped(true)
                 .show(ui, |ui| {
                     for (i, champion) in hall.champions().iter().enumerate() {
                         ui.label(champion.label());
+                        ui.weak(bodies.1.get(i).map_or("", String::as_str));
                         if ui
                             .button("Watch")
                             .on_hover_text("It walks on its own in front of the population")

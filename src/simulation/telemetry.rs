@@ -26,6 +26,9 @@ pub struct GenerationSummary {
     pub pool_size: usize,
     /// Different bodies among them (brain-only children share a body).
     pub distinct_bodies: usize,
+    /// Different builds among them: bodies whose parts hang together alike,
+    /// whatever their measures.
+    pub distinct_builds: usize,
     /// Generations the oldest body among them has been in the pool.
     pub oldest_body: u32,
 }
@@ -76,6 +79,7 @@ mod tests {
             evaluated: 4,
             pool_size: 4,
             distinct_bodies: 4,
+            distinct_builds: 2,
             oldest_body: 0,
         }
     }

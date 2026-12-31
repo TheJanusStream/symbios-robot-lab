@@ -84,6 +84,12 @@ pub struct AgentGenotype {
     #[serde(default)]
     pub id: u64,
 
+    /// The build of its body (see [`crate::core::descriptor::build_of`]),
+    /// measured whenever the body is derived for a generation or the hall of
+    /// fame. 0 until then, and not saved: the body tells it.
+    #[serde(skip)]
+    pub build: u64,
+
     /// How strongly the robot's steering reflex turns it toward a target
     /// (the target task): each driven joint's swing is scaled by `1 + gain x
     /// side x turn`, so the joints on one side of the body step shorter (Lan
@@ -97,7 +103,16 @@ pub struct AgentGenotype {
     /// tuned to its motors.
     #[serde(default = "MotorRule::legacy")]
     pub motors: MotorRule,
+
+    /// The starting body it descends from, by name (`Insect`, or a loaded
+    /// plan's file): a child is of the line of the parent whose body it takes
+    /// first. Empty for robots kept from before the lab wrote it down.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub line: String,
 }
+
+/// The longest name of a line a robot from outside may bring, in characters.
+pub const MAX_LINE_NAME: usize = 24;
 
 /// The strongest steering reflex a robot may evolve.
 pub const MAX_STEERING_GAIN: f32 = 2.0;
@@ -160,8 +175,10 @@ impl AgentGenotype {
             rhythm_hz: DEFAULT_RHYTHM_HZ,
             body_age: 0,
             id: 0,
+            build: 0,
             steering_gain: 0.0,
             motors: MotorRule::Weight,
+            line: String::new(),
         }
     }
 
@@ -410,8 +427,10 @@ impl Genotype for AgentGenotype {
             rhythm_hz: pick(self.rhythm_hz, other.rhythm_hz, rng),
             body_age: 0,
             id: 0,
+            build: 0,
             steering_gain: pick_gain(self.steering_gain, other.steering_gain, rng),
             motors: self.motors,
+            line: self.line.clone(),
         }
     }
 }
@@ -541,6 +560,23 @@ mod tests {
             ] {
                 assert_eq!(child.motors, first.motors);
             }
+        }
+    }
+
+    /// Every kind of child is of the line of its first parent.
+    #[test]
+    fn a_child_is_of_its_first_parents_line() {
+        let mut rng = Pcg64::seed_from_u64(12);
+        let [eel, insect] = ["Eel", "Insect"].map(|line| AgentGenotype {
+            line: line.to_string(),
+            ..make_genotype(&mut rng)
+        });
+        for child in [
+            insect.body_child(&eel, 0.3, &mut rng),
+            insect.brain_child(&eel, 0.3, &mut rng),
+            insect.crossover(&eel, &mut rng),
+        ] {
+            assert_eq!(child.line, "Insect");
         }
     }
 

@@ -64,7 +64,14 @@ pub fn render_ui(
                 for alg in GeneticAlgorithm::ALL {
                     ui.selectable_value(&mut config.algorithm, alg, alg.label());
                 }
-            });
+            })
+            .response
+            .on_hover_text(
+                "How parents are chosen. NSGA-II breeds the best walkers, which soon all \
+                 descend from one starting body. Species gives every starting body a line of \
+                 its own with an equal share of the parents: one that needs longer to learn \
+                 to walk, like the insect, has the time.",
+            );
         if config.algorithm.uses_descriptor() {
             egui::ComboBox::from_label("Diversity over")
                 .selected_text(config.descriptor.label())
@@ -78,7 +85,7 @@ pub fn render_ui(
                 .response
                 .on_hover_text(
                     "The two traits the archive spreads robots over: how they walk (duty \
-                     factor, action intensity), what they are (feet, length), or how many \
+                     factor, action intensity), what they are (joints, length), or how many \
                      feet and how much of the time they stand. Switching re-files the \
                      archive.",
                 );
@@ -110,9 +117,10 @@ pub fn render_ui(
             .on_hover_text(
                 "The body plans fresh robots are drawn from. Evolution improves the body it \
                  starts with and seldom finds a quite different one, and of several plans the \
-                 one that learns to walk first takes over. The insect (six legs with knees) \
-                 begins slowly but goes three times as far on steps: choose it alone and \
-                 restart evolution.",
+                 one that learns to walk first takes over, unless each has a line of its own \
+                 (Algorithm: Species). The insect (six legs with knees) begins slowly but goes \
+                 three times as far on steps: choose Species, or the insect alone, and restart \
+                 evolution.",
             );
         egui::ComboBox::from_label("Terrain")
             .selected_text(config.terrain.label())
@@ -170,7 +178,10 @@ pub fn render_ui(
         ui.add(egui::Slider::new(&mut config.mutation_rate, 0.0..=1.0).text("Mutation Rate"));
         if matches!(
             config.algorithm,
-            GeneticAlgorithm::Nsga2 | GeneticAlgorithm::SimpleGA | GeneticAlgorithm::DominatedNovelty
+            GeneticAlgorithm::Nsga2
+                | GeneticAlgorithm::Species
+                | GeneticAlgorithm::SimpleGA
+                | GeneticAlgorithm::DominatedNovelty
         ) {
             ui.add(
                 egui::Slider::new(&mut config.parent_share, 0.1..=1.0)
@@ -271,7 +282,7 @@ pub fn render_ui(
         ui.label(format!("Best evaluated: {:.5}", telemetry.best_all_time))
             .on_hover_text("The best score any finished generation has given a robot");
         match config.algorithm {
-            GeneticAlgorithm::Nsga2 => {
+            GeneticAlgorithm::Nsga2 | GeneticAlgorithm::Species => {
                 let front = parent_pool
                     .pareto_plot()
                     .iter()
@@ -311,12 +322,13 @@ pub fn render_ui(
 
         if let Some(last) = telemetry.history.last() {
             ui.label(format!(
-                "Bodies in the pool: {} different, oldest {} generations",
-                last.distinct_bodies, last.oldest_body
+                "Bodies in the pool: {} different, of {} builds, oldest {} generations",
+                last.distinct_bodies, last.distinct_builds, last.oldest_body
             ))
             .on_hover_text(
-                "How many different bodies the parents have, and for how many generations \
-                 the longest-lived body has been among them",
+                "How many different bodies the parents have, how many builds (bodies whose \
+                 parts hang together alike, whatever their measures), and for how many \
+                 generations the longest-lived body has been among them",
             );
         }
 
@@ -439,7 +451,10 @@ pub fn render_ui(
         }
 
         // Algorithm-specific visualizations
-        if config.algorithm == GeneticAlgorithm::Nsga2 {
+        if matches!(
+            config.algorithm,
+            GeneticAlgorithm::Nsga2 | GeneticAlgorithm::Species
+        ) {
             // Pareto front scatter plot: the fronts are the plotted
             // objectives' own (see `ParentPool::pareto_plot`).
             let plot = parent_pool.pareto_plot();
@@ -599,7 +614,7 @@ pub fn render_ui(
                         .on_hover_text("Protecting new bodies makes youth NSGA-II's third objective; the plot shows the other two");
                 }
             }
-        } // end Nsga2
+        } // end Nsga2 and Species
 
         // MAP-Elites archive grid heatmap
         if config.algorithm == GeneticAlgorithm::MapElites {
